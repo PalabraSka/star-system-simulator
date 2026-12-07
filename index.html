@@ -54,6 +54,7 @@ const STAR_MASS_THRESHOLD = 180; // Mass needed to ignite as a star
 
 let gas = [];
 let bodies = []; // Stars & Planets (Sink Particles)
+let cam = { x: W / 2, y: H / 2 };
 
 // Typed arrays for fast grid physics
 const densityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
@@ -62,6 +63,8 @@ const potGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
 function initSimulation() {
   gas = [];
   bodies = [];
+  cam = { x: W / 2, y: H / 2 };
+  
   const spin = parseFloat(document.getElementById('spin').value);
   const cx = W / 2, cy = H / 2;
   const maxR = Math.min(W, H) * 0.35;
@@ -233,9 +236,41 @@ function stepPhysics() {
 }
 
 function render() {
-  // Subtle trail fade
+  // 1. Find the heaviest body (or center of gas cloud if no stars/planets exist yet)
+  let targetX = W / 2;
+  let targetY = H / 2;
+
+  if (bodies.length > 0) {
+    let biggest = bodies[0];
+    for (let i = 1; i < bodies.length; i++) {
+      if (bodies[i].mass > biggest.mass) {
+        biggest = bodies[i];
+      }
+    }
+    targetX = biggest.x;
+    targetY = biggest.y;
+  } else if (gas.length > 0) {
+    // Track center of mass of the gas cloud before the first star ignites
+    let sumX = 0, sumY = 0;
+    for (let i = 0; i < gas.length; i++) {
+      sumX += gas[i].x;
+      sumY += gas[i].y;
+    }
+    targetX = sumX / gas.length;
+    targetY = sumY / gas.length;
+  }
+
+  // Smoothly glide camera (lerp) so switching to a newly merged star isn't jarring
+  cam.x += (targetX - cam.x) * 0.08;
+  cam.y += (targetY - cam.y) * 0.08;
+
+  // 2. Clear screen in fixed screen space
   ctx.fillStyle = 'rgba(7, 9, 19, 0.35)';
   ctx.fillRect(0, 0, W, H);
+
+  // 3. Shift camera so (cam.x, cam.y) sits at the exact center of the screen (W/2, H/2)
+  ctx.save();
+  ctx.translate(W / 2 - cam.x, H / 2 - cam.y);
 
   // Draw Gas Cloud (Additive blending makes dense regions glow)
   ctx.globalCompositeOperation = 'lighter';
@@ -267,6 +302,9 @@ function render() {
     ctx.shadowBlur = 0;
   }
 
+  // Restore camera transform for the next frame
+  ctx.restore();
+
   document.getElementById('stats').textContent = 
     `Gas: ${gas.length} | Stars: ${starCount} | Planets: ${planetCount}`;
 }
@@ -274,16 +312,3 @@ function render() {
 function loop() {
   stepPhysics();
   render();
-  requestAnimationFrame(loop);
-}
-
-// UI Bindings
-document.getElementById('spin').oninput = e => document.getElementById('spinVal').textContent = e.target.value;
-document.getElementById('pressure').oninput = e => document.getElementById('pressVal').textContent = e.target.value;
-document.getElementById('resetBtn').onclick = initSimulation;
-
-initSimulation();
-loop();
-</script>
-</body>
-</html>
