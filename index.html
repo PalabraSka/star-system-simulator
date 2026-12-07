@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>2D Star & Planet Formation Toy</title>
+  <style>
+    body { margin: 0; background: #070913; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
+    canvas { display: block; }
+    #ui {
+      position: absolute; top: 15px; left: 15px; background: rgba(15, 20, 35, 0.85);
+      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 250px;
+    }
+    h3 { margin: 0 0 10px 0; font-size: 16px; color: #7dd3fc; }
+    label { display: block; font-size: 12px; margin-top: 8px; }
+    input[type=range] { width: 100%; }
+    button {
+      margin-top: 12px; width: 100%; padding: 8px; background: #2563eb;
+      color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;
+    }
+    button:hover { background: #1d4ed8; }
+    .stats { font-size: 12px; margin-top: 10px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <h3>Nebula Collapse Toy</h3>
+    <label>Initial Cloud Spin: <span id="spinVal">0.6</span></label>
+    <input id="spin" type="range" min="0" max="1.5" step="0.1" value="0.6">
+    
+    <label>Gas Pressure (Heat): <span id="pressVal">0.4</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.1" value="0.4">
+
+    <button id="resetBtn">Reset Cloud</button>
+    <div class="stats" id="stats">Gas: 4000 | Stars: 0 | Planets: 0</div>
+  </div>
+  <canvas id="sim"></canvas>
+
+<script>
+const canvas = document.getElementById('sim');
+const ctx = canvas.getContext('2d');
+let W = canvas.width = window.innerWidth;
+let H = canvas.height = window.innerHeight;
+
+window.addEventListener('resize', () => {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+});
+
+// Simulation Constants
+const GRID_SIZE = 64;
+const GAS_COUNT = 4000;
+const G = 0.45;
+const STAR_MASS_THRESHOLD = 180; // Mass needed to ignite as a star
+
+let gas = [];
+let bodies = []; // Stars & Planets (Sink Particles)
+
+// Typed arrays for fast grid physics
+const densityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
+const potGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
+
+function initSimulation() {
+  gas = [];
+  bodies = [];
+  const spin = parseFloat(document.getElementById('spin').value);
+  const cx = W / 2, cy = H / 2;
+  const maxR = Math.min(W, H) * 0.35;
+
+  for (let i = 0; i < GAS_COUNT; i++) {
+    // Clumpy initial distribution
+    const r = Math.pow(Math.random(), 0.6) * maxR;
+    const angle = Math.random() * Math.PI * 2;
+    const x = cx + Math.cos(angle) * r;
+    const y = cy + Math.sin(angle) * r;
+
+    // Orbital velocity + random turbulence
+    const speed = Math.sqrt(r) * 0.14 * spin;
+    const vx = -Math.sin(angle) * speed + (Math.random() - 0.5) * 0.6;
+    const vy = Math.cos(angle) * speed + (Math.random() - 0.5) * 0.6;
+
+    gas.push({ x, y, vx, vy, mass: 1 });
+  }
+}
+
+function stepPhysics() {
+  const pressureCoeff = parseFloat(document.getElementById('pressure').value) * 1.5;
+  const cellW = W / GRID_SIZE;
+  const cellH = H / GRID_SIZE;
+
+  // 1. Clear & Deposit Gas Mass onto Grid
+  densityGrid.fill(0);
+  for (let i = 0; i < gas.length; i++) {
+    const p = gas[i];
+    const gx = Math.floor(p.x / cellW);
+    const gy = Math.floor(p.y / cellH);
+    if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
+      densityGrid[gy * GRID_SIZE + gx] += p.mass;
+    }
+  }
+
+  // 2. Solve Grid Gravitational Potential (Jacobi Relaxation)
+  potGrid.fill(0);
+  for (let iter = 0; iter < 12; iter++) {
+    for (let y = 1; y < GRID_SIZE - 1; y++) {
+      for (let x = 1; x < GRID_SIZE - 1; x++) {
+        const idx = y * GRID_SIZE + x;
+        potGrid[idx] = 0.25 * (
+          potGrid[idx - 1] + potGrid[idx + 1] +
+          potGrid[idx - GRID_SIZE] + potGrid[idx + GRID_SIZE] -
+          densityGrid[idx] * G * 12.0
+        );
+      }
+    }
+  }
+
+  // 3. Check for Sink Formation (Gas collapsing into Protoplanets/Stars)
+  for (let y = 2; y < GRID_SIZE - 2; y++) {
+    for (let x = 2; x < GRID_SIZE - 2; x++) {
+      const idx = y * GRID_SIZE + x;
+      if (densityGrid[idx] > 48) { // Critical Jeans collapse density
+        let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
+        for (let i = gas.length - 1; i >= 0; i--) {
+          const p = gas[i];
+          if (Math.floor(p.x / cellW) === x && Math.floor(p.y / cellH) === y) {
+            sumX += p.x * p.mass;
+            sumY += p.y * p.mass;
+            sumVx += p.vx * p.mass;
+            sumVy += p.vy * p.mass;
+            totalM += p.mass;
+            gas.splice(i, 1);
+          }
+        }
+        if (totalM > 0) {
+          bodies.push({
+            x: sumX / totalM, y: sumY / totalM,
+            vx: sumVx / totalM, vy: sumVy / totalM,
+            mass: totalM
+          });
+        }
+      }
+    }
+  }
+
+  // 4. Update Gas Particles (Grid Gravity - Grid Pressure + Body Gravity + Accretion)
+  for (let i = gas.length - 1; i >= 0; i--) {
+    const p = gas[i];
+    const gx = Math.floor(p.x / cellW);
+    const gy = Math.floor(p.y / cellH);
+
+    if (gx > 0 && gx < GRID_SIZE - 1 && gy > 0 && gy < GRID_SIZE - 1) {
+      const idx = gy * GRID_SIZE + gx;
+      // Gravity force (-grad Potential)
+      const gFx = -(potGrid[idx + 1] - potGrid[idx - 1]) * 0.08;
+      const gFy = -(potGrid[idx + GRID_SIZE] - potGrid[idx - GRID_SIZE]) * 0.08;
+      // Outward thermal pressure (-grad Density)
+      const pFx = -(densityGrid[idx + 1] - densityGrid[idx - 1]) * pressureCoeff * 0.015;
+      const pFy = -(densityGrid[idx + GRID_SIZE] - densityGrid[idx - GRID_SIZE]) * pressureCoeff * 0.015;
+
+      p.vx += gFx + pFx;
+      p.vy += gFy + pFy;
+    }
+
+    // Exact pull & accretion from formed Stars/Planets
+    let accreted = false;
+    for (let j = 0; j < bodies.length; j++) {
+      const b = bodies[j];
+      const dx = b.x - p.x;
+      const dy = b.y - p.y;
+      const distSq = dx * dx + dy * dy + 16;
+      const dist = Math.sqrt(distSq);
+      const captureR = Math.max(4, Math.sqrt(b.mass) * 0.45);
+
+      if (dist < captureR) {
+        // Conserve momentum on accretion
+        b.vx = (b.vx * b.mass + p.vx * p.mass) / (b.mass + p.mass);
+        b.vy = (b.vy * b.mass + p.vy * p.mass) / (b.mass + p.mass);
+        b.mass += p.mass;
+        gas.splice(i, 1);
+        accreted = true;
+        break;
+      }
+
+      const f = (G * b.mass) / distSq;
+      p.vx += (dx / dist) * f;
+      p.vy += (dy / dist) * f;
+    }
+
+    if (!accreted) {
+      p.vx *= 0.996; // Mild radiative cooling drag
+      p.vy *= 0.996;
+      p.x += p.vx;
+      p.y += p.vy;
+    }
+  }
+
+  // 5. Exact N-Body Gravity & Mergers Between Stars and Planets
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      const a = bodies[i], b = bodies[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const distSq = dx * dx + dy * dy + 9;
+      const dist = Math.sqrt(distSq);
+      const minR = (Math.sqrt(a.mass) + Math.sqrt(b.mass)) * 0.35;
+
+      if (dist < minR) {
+        // Merge colliding bodies
+        const totalM = a.mass + b.mass;
+        a.x = (a.x * a.mass + b.x * b.mass) / totalM;
+        a.y = (a.y * a.mass + b.y * b.mass) / totalM;
+        a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
+        a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
+        a.mass = totalM;
+        bodies.splice(j, 1);
+        j--;
+        continue;
+      }
+
+      const f = (G * a.mass * b.mass) / distSq;
+      const fx = (dx / dist) * f;
+      const fy = (dy / dist) * f;
+      a.vx += fx / a.mass;
+      a.vy += fy / a.mass;
+      b.vx -= fx / b.mass;
+      b.vy -= fy / b.mass;
+    }
+  }
+
+  for (let b of bodies) {
+    b.x += b.vx;
+    b.y += b.vy;
+  }
+}
+
+function render() {
+  // Subtle trail fade
+  ctx.fillStyle = 'rgba(7, 9, 19, 0.35)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Draw Gas Cloud (Additive blending makes dense regions glow)
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+  for (let i = 0; i < gas.length; i++) {
+    ctx.fillRect(gas[i].x, gas[i].y, 2, 2);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Draw Stars and Planets
+  let starCount = 0, planetCount = 0;
+  for (let b of bodies) {
+    const isStar = b.mass >= STAR_MASS_THRESHOLD;
+    if (isStar) starCount++; else planetCount++;
+
+    const radius = Math.max(2.5, Math.sqrt(b.mass) * 0.45);
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, radius, 0, Math.PI * 2);
+
+    if (isStar) {
+      ctx.fillStyle = '#fef08a';
+      ctx.shadowColor = '#f59e0b';
+      ctx.shadowBlur = 20;
+    } else {
+      ctx.fillStyle = b.mass > 60 ? '#fb923c' : '#34d399'; // Gas giant vs rocky planet
+      ctx.shadowBlur = 0;
+    }
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+
+  document.getElementById('stats').textContent = 
+    `Gas: ${gas.length} | Stars: ${starCount} | Planets: ${planetCount}`;
+}
+
+function loop() {
+  stepPhysics();
+  render();
+  requestAnimationFrame(loop);
+}
+
+// UI Bindings
+document.getElementById('spin').oninput = e => document.getElementById('spinVal').textContent = e.target.value;
+document.getElementById('pressure').oninput = e => document.getElementById('pressVal').textContent = e.target.value;
+document.getElementById('resetBtn').onclick = initSimulation;
+
+initSimulation();
+loop();
+</script>
+</body>
+</html>
