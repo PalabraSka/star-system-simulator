@@ -51,7 +51,7 @@
     </div>
     <div class="stats" id="stats">Gas: 4000 | Stars: 0 | Planets: 0</div>
     <div class="stats" id="zoomStats">Zoom: 1.00x (Scroll to zoom)</div>
-    <div class="legend"><span class="dot"></span> System Center of Mass</div>
+    <div class="legend"><span class="dot"></span> System Center of Mass (Camera Anchor)</div>
   </div>
   <canvas id="sim"></canvas>
 
@@ -132,13 +132,11 @@ function solveGrid(com, iterations) {
   gasDensityGrid.fill(0);
   totalDensityGrid.fill(0);
 
-  // Deposit gas mass (used for thermal pressure & Jeans collapse check)
   for (let i = 0; i < gas.length; i++) {
     const p = gas[i];
     depositMassCIC(gasDensityGrid, p.x, p.y, p.mass, offsetX, offsetY, cellSize);
   }
 
-  // Total mass grid = gas + bodies (ensures zero jump in gravity when gas condenses!)
   totalDensityGrid.set(gasDensityGrid);
   for (let i = 0; i < bodies.length; i++) {
     const b = bodies[i];
@@ -194,7 +192,6 @@ function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff) {
   const gravX = (gx00 * (1 - tx) + gx10 * tx) * (1 - ty) + (gx01 * (1 - tx) + gx11 * tx) * ty;
   const gravY = (gy00 * (1 - tx) + gy10 * tx) * (1 - ty) + (gy01 * (1 - tx) + gy11 * tx) * ty;
 
-  // Thermal pressure only acts on gas (pressureCoeff = 0 for solid bodies)
   let pressX = 0, pressY = 0;
   if (pressureCoeff > 0) {
     const pressScale = pressureCoeff * 0.015;
@@ -268,7 +265,6 @@ function stepPhysics(dt = 1.0) {
 
   const { cellSize, offsetX, offsetY } = solveGrid(com, 45);
 
-  // Sink Formation (Jeans Collapse from gasDensityGrid)
   if (collapseThreshold < Infinity) {
     for (let y = 2; y < GRID_SIZE - 2; y++) {
       for (let x = 2; x < GRID_SIZE - 2; x++) {
@@ -304,7 +300,6 @@ function stepPhysics(dt = 1.0) {
 
   const drag = Math.pow(0.99975, dt);
 
-  // Update Gas Particles (Unified Grid Gravity + Thermal Pressure + Sub-grid Body Accretion)
   for (let i = gas.length - 1; i >= 0; i--) {
     const p = gas[i];
     const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, pressureCoeff);
@@ -330,7 +325,6 @@ function stepPhysics(dt = 1.0) {
         break;
       }
 
-      // Short-range sub-grid focus pull only within ~1.5 grid cells so long-range isn't double-counted
       if (dist < cellSize * 1.5) {
         const taper = 1 - dist / (cellSize * 1.5);
         const f = (G * b.mass * taper * 0.5) / distSq;
@@ -347,7 +341,6 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Update Stars & Planets (Sample the SAME unified grid gravity + short-range N-body mergers)
   for (let i = 0; i < bodies.length; i++) {
     const a = bodies[i];
     const { ax, ay } = sampleAccel(a.x, a.y, offsetX, offsetY, cellSize, 0);
@@ -374,7 +367,6 @@ function stepPhysics(dt = 1.0) {
         continue;
       }
 
-      // Short-range N-body correction inside 2 grid cells where grid gravity softens
       if (dist < cellSize * 2.0) {
         const taper = 1 - dist / (cellSize * 2.0);
         const f = (G * a.mass * b.mass * taper * 0.6) / distSq;
@@ -397,8 +389,9 @@ function stepPhysics(dt = 1.0) {
 function render() {
   const com = getSystemCOM();
 
-  cam.x += (com.x - cam.x) * 0.1;
-  cam.y += (com.y - cam.y) * 0.1;
+  // Hard-anchor camera to the overall system Center of Mass (pinned at screen center)
+  cam.x = com.x;
+  cam.y = com.y;
   cam.zoom += (cam.targetZoom - cam.zoom) * 0.15;
 
   ctx.fillStyle = 'rgba(7, 9, 19, 0.35)';
