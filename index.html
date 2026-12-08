@@ -171,7 +171,7 @@ function stepPhysics(dt = 1.0) {
   for (let y = 2; y < GRID_SIZE - 2; y++) {
     for (let x = 2; x < GRID_SIZE - 2; x++) {
       const idx = y * GRID_SIZE + x;
-      if (densityGrid[idx] > 48) {
+      if (densityGrid[idx] > 999999) {
         let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
         for (let i = gas.length - 1; i >= 0; i--) {
           const p = gas[i];
