@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Protoplanetary Disk: Exact N-Body SPH + Dust</title>
+  <title>2D Solar System Formation (Millennia Scale)</title>
   <style>
     body { margin: 0; background: #060811; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; cursor: crosshair; }
     #ui {
       position: absolute; top: 15px; left: 15px; background: rgba(13, 18, 32, 0.90);
-      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 275px;
+      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 280px;
     }
     h3 { margin: 0 0 8px 0; font-size: 15px; color: #7dd3fc; }
     label { display: block; font-size: 12px; margin-top: 8px; }
@@ -34,29 +34,29 @@
 </head>
 <body>
   <div id="ui">
-    <h3>Protoplanetary Disk (Exact N-Body)</h3>
+    <h3>Solar System Formation</h3>
     
-    <label>Initial Cloud Mass: <span id="massVal">1.50 M☉</span></label>
-    <input id="initMass" type="range" min="0.5" max="4.0" step="0.25" value="1.5">
+    <label>Initial Cloud Mass: <span id="massVal">1.40 M☉</span></label>
+    <input id="initMass" type="range" min="0.6" max="3.5" step="0.1" value="1.4">
 
-    <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.90</span></label>
-    <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.90">
+    <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">1.00</span></label>
+    <input id="spin" type="range" min="0" max="1.2" step="0.02" value="1.00">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.25</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.25">
+    <label>Gas Pressure (Heat): <span id="pressVal">0.35</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.35">
 
-    <label>Gas Jeans Collapse: <span id="threshVal">0.08 M☉</span></label>
-    <input id="threshold" type="range" min="0.02" max="0.50" step="0.01" value="0.08">
+    <label>Star Core Collapse: <span id="threshVal">0.18 M☉</span></label>
+    <input id="threshold" type="range" min="0.05" max="0.60" step="0.01" value="0.18">
 
-    <label>Time Speed (1x = 10s/yr): <span id="speedVal">2.0x</span></label>
+    <label>Time Speed (1x = 50 yrs/s): <span id="speedVal">2.0x</span></label>
     <input id="speed" type="range" min="0" max="50" step="0.5" value="2">
 
     <div class="btn-row">
       <button id="pauseBtn" class="secondary">Pause</button>
-      <button id="resetBtn">Reset Disk</button>
+      <button id="resetBtn">Reset Nebula</button>
     </div>
-    <div class="time-stat" id="timeStats">Elapsed: 0.00 Earth Years</div>
-    <div class="stats" id="stats">Gas: 1.50 M☉ | Dust: 1000 M⊕</div>
+    <div class="time-stat" id="timeStats">Elapsed: 0 Years</div>
+    <div class="stats" id="stats">Gas: 1.39 M☉ | Dust: 1000 M⊕</div>
     <div class="stats" id="bodyStats">Stars: 0 | Gas Giants: 0 | Rocky: 0</div>
     <div class="legend">
       <span><i class="dot" style="background:#f472b6"></i>COM</span>
@@ -79,8 +79,10 @@ window.addEventListener('resize', () => {
   H = canvas.height = window.innerHeight;
 });
 
-const PX_PER_AU = 10.0;
-const STEPS_PER_YEAR = 600.0;
+// Scale: 1 AU = 4 px (so 80 AU protoplanetary nebula = 320 px radius)
+// Time: 1 Earth Year = 12 base steps (so at 60fps & 1.0x speed, 1s = 50 years; at 50x, 1s = 2,500 years)
+const PX_PER_AU = 4.0;
+const STEPS_PER_YEAR = 12.0;
 const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
 const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
 
@@ -90,7 +92,7 @@ const STAR_MASS_THRESHOLD = 0.08;
 const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
 
 const GRID_SIZE = 48;
-const GRID_SPAN = 100 * PX_PER_AU;
+const GRID_SPAN = 220 * PX_PER_AU;
 const CELL_SIZE = GRID_SPAN / GRID_SIZE;
 
 let gas = [];
@@ -106,8 +108,8 @@ blobSprite.width = 64;
 blobSprite.height = 64;
 const bCtx = blobSprite.getContext('2d');
 const grad = bCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
-grad.addColorStop(0, 'rgba(56, 189, 248, 0.16)');
-grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.06)');
+grad.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
+grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.05)');
 grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
 bCtx.fillStyle = grad;
 bCtx.fillRect(0, 0, 64, 64);
@@ -115,7 +117,7 @@ bCtx.fillRect(0, 0, 64, 64);
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
-  cam.targetZoom = Math.min(12.0, Math.max(0.25, cam.targetZoom * zoomFactor));
+  cam.targetZoom = Math.min(18.0, Math.max(0.25, cam.targetZoom * zoomFactor));
 }, { passive: false });
 
 canvas.addEventListener('click', (e) => {
@@ -179,10 +181,11 @@ function initSimulation() {
   const gasTotalSolar = Math.max(0.1, totalSolarMass - dustTotalSolar);
   const blobMass = gasTotalSolar / GAS_BLOBS;
   const spin = parseFloat(document.getElementById('spin').value);
-  const maxR = 28 * PX_PER_AU;
+  const maxR = 75 * PX_PER_AU; // 75 AU radius molecular cloud core
 
+  // Centrally peaked Bonnor-Ebert style distribution (r^1.35, no hollow ring!) -> forms 1 single central star
   for (let i = 0; i < GAS_BLOBS; i++) {
-    const r = (0.04 + Math.pow(Math.random(), 0.85) * 0.96) * maxR;
+    const r = Math.pow(Math.random(), 1.35) * maxR;
     const angle = Math.random() * Math.PI * 2;
     gas.push({
       x: cx + Math.cos(angle) * r,
@@ -195,8 +198,9 @@ function initSimulation() {
     });
   }
 
+  // Rocky/icy dust disk distributed from 2 AU to 65 AU
   for (let i = 0; i < DUST_COUNT; i++) {
-    const r = (0.05 + Math.pow(Math.random(), 0.75) * 0.90) * maxR;
+    const r = (0.03 + Math.pow(Math.random(), 0.90) * 0.85) * maxR;
     const angle = Math.random() * Math.PI * 2;
     dust.push({
       x: cx + Math.cos(angle) * r,
@@ -211,8 +215,8 @@ function initSimulation() {
   for (let g of gas) { g.x -= (com.x - cx); g.y -= (com.y - cy); }
   for (let d of dust) { d.x -= (com.x - cx); d.y -= (com.y - cy); }
 
-  // Compute exact pairwise gravitational acceleration at t = 0
-  const softSq = Math.pow(1.6 * PX_PER_AU, 2);
+  // Compute exact initial gravity with consistent softening
+  const softSq = Math.pow(2.5 * PX_PER_AU, 2);
   for (let i = 0; i < gas.length; i++) {
     const a = gas[i];
     for (let j = i + 1; j < gas.length; j++) {
@@ -229,7 +233,7 @@ function initSimulation() {
     }
   }
 
-  // Set exact circular speed v = spin * sqrt(r * g_inward)
+  // Assign exact circular Keplerian velocity v = spin * sqrt(r * g_inward) so orbits stay circular!
   for (let g of gas) {
     const dx = g.x - cx, dy = g.y - cy, r = Math.hypot(dx, dy);
     const gInward = r > 1 ? Math.max(0, -(g.ax * dx + g.ay * dy) / r) : 0;
@@ -251,8 +255,8 @@ function initSimulation() {
     }
     const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
     const vCirc = Math.sqrt(r * gInward) * spin;
-    d.vx = (-dy / r) * vCirc + (Math.random() - 0.5) * 0.006;
-    d.vy = (dx / r) * vCirc + (Math.random() - 0.5) * 0.006;
+    d.vx = r > 0 ? (-dy / r) * vCirc : 0;
+    d.vy = r > 0 ? (dx / r) * vCirc : 0;
   }
 
   com = getSystemCOM();
@@ -265,13 +269,13 @@ function stepPhysics(dt = 1.0) {
 
   const pressureCoeff = parseFloat(document.getElementById('pressure').value);
   const threshRaw = parseFloat(document.getElementById('threshold').value);
-  const collapseThresh = threshRaw >= 0.50 ? Infinity : threshRaw;
+  const collapseThresh = threshRaw >= 0.60 ? Infinity : threshRaw;
   const com = getSystemCOM();
 
   const originX = com.x - GRID_SPAN / 2;
   const originY = com.y - GRID_SPAN / 2;
 
-  // 1. Check for Jeans Collapse in dense gas regions
+  // 1. Gradual Star Core Collapse (Only when gas exceeds threshold AND is at least 15 AU from any existing star)
   if (collapseThresh < Infinity) {
     const cellM = new Float32Array(GRID_SIZE * GRID_SIZE);
     for (let g of gas) {
@@ -285,6 +289,19 @@ function stepPhysics(dt = 1.0) {
       if (cellM[idx] > collapseThresh) {
         const gy = Math.floor(idx / GRID_SIZE);
         const gx = idx % GRID_SIZE;
+        const cX = originX + (gx + 0.5) * CELL_SIZE;
+        const cY = originY + (gy + 0.5) * CELL_SIZE;
+
+        // Prevent fragmenting into multiple stars right next to an existing star
+        let nearExistingStar = false;
+        for (let b of bodies) {
+          if (b.mass >= STAR_MASS_THRESHOLD && Math.hypot(b.x - cX, b.y - cY) < 18 * PX_PER_AU) {
+            nearExistingStar = true;
+            break;
+          }
+        }
+        if (nearExistingStar) continue;
+
         let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
         for (let i = gas.length - 1; i >= 0; i--) {
           const g = gas[i];
@@ -314,17 +331,16 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Reset accelerations
   for (let g of gas) { g.ax = 0; g.ay = 0; }
   for (let b of bodies) { b.ax = 0; b.ay = 0; }
 
-  const gasSoftSq = Math.pow(1.6 * PX_PER_AU, 2);
-  const bodySoftSq = Math.pow(0.35 * PX_PER_AU, 2);
-  const pressRadius = 2.4 * PX_PER_AU;
+  const gasSoftSq = Math.pow(2.5 * PX_PER_AU, 2);
+  const bodySoftSq = Math.pow(1.2 * PX_PER_AU, 2);
+  const pressRadius = 4.5 * PX_PER_AU;
   const pressRadiusSq = pressRadius * pressRadius;
-  const pressStrength = pressureCoeff * G * 0.8;
+  const pressStrength = pressureCoeff * G * 1.4;
 
-  // 2. Exact Pairwise Gas-Gas Gravity + Short-Range SPH Thermal Repulsion (Newton's 3rd Law exact!)
+  // 2. Pairwise Gas-Gas Gravity + SPH Thermal Pressure Support (keeps gas from collapsing too fast)
   for (let i = 0; i < gas.length; i++) {
     const a = gas[i];
     for (let j = i + 1; j < gas.length; j++) {
@@ -336,7 +352,6 @@ function stepPhysics(dt = 1.0) {
       const invDist = 1.0 / Math.sqrt(distSq);
       let f = G * invDist * invDist * invDist;
 
-      // Short-range thermal pressure push when gas blobs overlap (< 2.4 AU)
       if (dSq < pressRadiusSq && dSq > 1e-4 && pressStrength > 0) {
         const d = Math.sqrt(dSq);
         const overlap = 1.0 - d / pressRadius;
@@ -352,7 +367,9 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // 3. Exact Gas-Body Gravity & Accretion
+  // 3. Gas-Body Gravity & Gradual Core Accretion (only within tight capture radius so orbiting disk survives)
+  const slowCooling = Math.pow(0.999985, dt); // Very slow millennia-scale radiative cooling
+
   for (let i = gas.length - 1; i >= 0; i--) {
     const g = gas[i];
     let accreted = false;
@@ -360,7 +377,7 @@ function stepPhysics(dt = 1.0) {
       const dx = b.x - g.x;
       const dy = b.y - g.y;
       const dSq = dx * dx + dy * dy;
-      const captureR = Math.max(2.8, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.045);
+      const captureR = Math.max(2.0, Math.sqrt(b.mass) * 2.2);
 
       if (dSq < captureR * captureR) {
         b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
@@ -383,23 +400,22 @@ function stepPhysics(dt = 1.0) {
     }
 
     if (!accreted) {
-      const drag = Math.pow(0.99996, dt);
-      g.vx = com.vx + (g.vx + g.ax * dt - com.vx) * drag;
-      g.vy = com.vy + (g.vy + g.ay * dt - com.vy) * drag;
+      g.vx = com.vx + (g.vx + g.ax * dt - com.vx) * slowCooling;
+      g.vy = com.vy + (g.vy + g.ay * dt - com.vy) * slowCooling;
       g.x += g.vx * dt;
       g.y += g.vy * dt;
     }
   }
 
-  // 4. Exact Body-Body Gravity & Mergers
+  // 4. Body-Body Gravity & Mergers
   for (let i = 0; i < bodies.length; i++) {
     for (let j = i + 1; j < bodies.length; j++) {
       const a = bodies[i], b = bodies[j];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dSq = dx * dx + dy * dy;
-      const rA = Math.max(2.0, Math.sqrt(a.mass / EARTH_MASS_IN_SOLAR) * 0.035);
-      const rB = Math.max(2.0, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.035);
+      const rA = Math.max(1.8, Math.sqrt(a.mass) * 1.8);
+      const rB = Math.max(1.8, Math.sqrt(b.mass) * 1.8);
 
       if (dSq < Math.pow(rA + rB, 2)) {
         const totalM = a.mass + b.mass;
@@ -432,7 +448,7 @@ function stepPhysics(dt = 1.0) {
     b.x += b.vx * dt;
     b.y += b.vy * dt;
   }
-  // 5. Update 1-Earth-Mass Rocky Dust Grains (pulled by gas blobs + bodies)
+  // 5. Update 1-Earth-Mass Rocky Dust (keeps full orbital speed—no zero-velocity drag!)
   const cellDustCount = new Uint16Array(GRID_SIZE * GRID_SIZE);
 
   for (let i = dust.length - 1; i >= 0; i--) {
@@ -455,7 +471,10 @@ function stepPhysics(dt = 1.0) {
       const dx = b.x - d.x;
       const dy = b.y - d.y;
       const dSq = dx * dx + dy * dy;
-      const captureR = Math.max(2.6, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.05);
+      const captureR = b.mass >= STAR_MASS_THRESHOLD
+        ? Math.max(2.2, Math.sqrt(b.mass) * 2.0) // Tight star swallow radius so orbiting dust survives!
+        : Math.max(3.2, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.08); // Planets sweep wider feeding zones
+
       if (dSq < captureR * captureR) {
         b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
         b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
@@ -477,18 +496,18 @@ function stepPhysics(dt = 1.0) {
       if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
         cellDustCount[gy * GRID_SIZE + gx]++;
       }
-      const aeroDrag = Math.pow(0.99995, dt);
-      d.vx = com.vx + (d.vx + ax * dt - com.vx) * aeroDrag;
-      d.vy = com.vy + (d.vy + ay * dt - com.vy) * aeroDrag;
+      d.vx += ax * dt;
+      d.vy += ay * dt;
       d.x += d.vx * dt;
       d.y += d.vy * dt;
     }
   }
 
-  // Nucleate a rocky planet when >= 25 dust grains concentrate in a cell at least 4 AU from existing bodies
-  if (bodies.length < 10) {
+  // Slow planetesimal nucleation: only after a central star exists AND >= 28 grains pile up in a cell >= 6 AU from any body
+  const hasStar = bodies.some(b => b.mass >= STAR_MASS_THRESHOLD);
+  if (hasStar && bodies.length < 9) {
     for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-      if (cellDustCount[idx] >= 25) {
+      if (cellDustCount[idx] >= 28) {
         const gy = Math.floor(idx / GRID_SIZE);
         const gx = idx % GRID_SIZE;
         const cX = originX + (gx + 0.5) * CELL_SIZE;
@@ -496,7 +515,7 @@ function stepPhysics(dt = 1.0) {
 
         let tooClose = false;
         for (let b of bodies) {
-          if (Math.hypot(b.x - cX, b.y - cY) < 4.0 * PX_PER_AU) {
+          if (Math.hypot(b.x - cX, b.y - cY) < 6.0 * PX_PER_AU) {
             tooClose = true;
             break;
           }
@@ -549,7 +568,7 @@ function render() {
 
   let totalGasSolar = 0;
   ctx.globalCompositeOperation = 'lighter';
-  const blobRadius = 2.6 * PX_PER_AU;
+  const blobRadius = 5.5 * PX_PER_AU;
   for (let i = 0; i < gas.length; i++) {
     const g = gas[i];
     totalGasSolar += g.mass;
@@ -557,23 +576,24 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
+  // Draw 10 AU and 40 AU Reference Rings
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
   ctx.beginPath();
-  ctx.arc(com.x, com.y, 1 * PX_PER_AU, 0, Math.PI * 2);
+  ctx.arc(com.x, com.y, 10 * PX_PER_AU, 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(com.x, com.y, 10 * PX_PER_AU, 0, Math.PI * 2);
+  ctx.arc(com.x, com.y, 40 * PX_PER_AU, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
 
   ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
   ctx.font = `${10 / cam.zoom}px system-ui, sans-serif`;
-  ctx.fillText('1 AU', com.x + 1 * PX_PER_AU + 3 / cam.zoom, com.y);
   ctx.fillText('10 AU', com.x + 10 * PX_PER_AU + 3 / cam.zoom, com.y);
+  ctx.fillText('40 AU', com.x + 40 * PX_PER_AU + 3 / cam.zoom, com.y);
 
-  ctx.fillStyle = 'rgba(167, 243, 208, 0.55)';
+  ctx.fillStyle = 'rgba(167, 243, 208, 0.60)';
   const dSize = Math.max(1.0, 1.4 / Math.sqrt(cam.zoom));
   for (let i = 0; i < dust.length; i++) {
     ctx.fillRect(dust[i].x, dust[i].y, dSize, dSize);
@@ -588,7 +608,9 @@ function render() {
     else rockyCount++;
 
     const earthMasses = b.mass / EARTH_MASS_IN_SOLAR;
-    const radius = Math.max(2.2 / cam.zoom, Math.min(26, Math.sqrt(earthMasses) * 0.045));
+    const radius = isStar
+      ? Math.max(4.0 / cam.zoom, Math.min(20, Math.sqrt(b.mass) * 7.5))
+      : Math.max(2.2 / cam.zoom, Math.min(10, Math.sqrt(earthMasses) * 0.06));
 
     ctx.beginPath();
     ctx.arc(b.x, b.y, radius, 0, Math.PI * 2);
@@ -625,7 +647,7 @@ function render() {
 
   ctx.restore();
 
-  document.getElementById('timeStats').textContent = `Elapsed: ${elapsedYears.toFixed(2)} Earth Years`;
+  document.getElementById('timeStats').textContent = `Elapsed: ${Math.floor(elapsedYears).toLocaleString()} Years`;
   document.getElementById('stats').textContent = `Gas Cloud: ${totalGasSolar.toFixed(2)} M☉ | Dust: ${dust.length} M⊕`;
   document.getElementById('bodyStats').textContent = `Stars: ${starCount} | Gas Giants: ${giantCount} | Rocky: ${rockyCount}`;
 
@@ -637,7 +659,7 @@ function render() {
     const massStr = selectedBody.mass >= 0.05 ? `${selectedBody.mass.toFixed(3)} M☉` : `${earthM.toFixed(1)} M⊕`;
     const periodYr = Math.sqrt(Math.pow(Math.max(0.1, distAU), 3) / Math.max(0.1, com.totalMass));
     insp.style.display = 'block';
-    insp.innerHTML = `<strong>Selected ${type}</strong><br>Mass: ${massStr}<br>Orbit Radius: ${distAU.toFixed(2)} AU<br>Est. Period: ${periodYr.toFixed(2)} yrs`;
+    insp.innerHTML = `<strong>Selected ${type}</strong><br>Mass: ${massStr}<br>Orbit Radius: ${distAU.toFixed(1)} AU<br>Est. Period: ${periodYr.toFixed(1)} yrs`;
   } else {
     insp.style.display = 'none';
   }
@@ -647,6 +669,7 @@ function loop() {
   if (!isPaused) {
     const simSpeed = parseFloat(document.getElementById('speed').value);
     if (simSpeed > 0) {
+      // At 1.0x speed, 10 steps/frame = 600 steps/sec = 50 Years/sec
       const targetSteps = simSpeed * 10;
       const subSteps = Math.min(20, Math.max(1, Math.ceil(simSpeed * 0.5)));
       const dt = targetSteps / subSteps;
@@ -670,7 +693,7 @@ document.getElementById('pressure').addEventListener('input', (e) => {
 });
 document.getElementById('threshold').addEventListener('input', (e) => {
   const val = parseFloat(e.target.value);
-  document.getElementById('threshVal').textContent = val >= 0.50 ? 'No Collapse (∞)' : val.toFixed(2) + ' M☉';
+  document.getElementById('threshVal').textContent = val >= 0.60 ? 'No Collapse (∞)' : val.toFixed(2) + ' M☉';
 });
 document.getElementById('speed').addEventListener('input', (e) => {
   document.getElementById('speedVal').textContent = parseFloat(e.target.value).toFixed(1) + 'x';
