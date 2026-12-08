@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Solar System Formation (Millennia Scale)</title>
+  <title>2D Solar System Formation (Symplectic Orbit Solver)</title>
   <style>
     body { margin: 0; background: #060811; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; cursor: crosshair; }
@@ -42,21 +42,21 @@
     <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">1.00</span></label>
     <input id="spin" type="range" min="0" max="1.2" step="0.02" value="1.00">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.35</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.35">
+    <label>Gas Pressure (Heat): <span id="pressVal">0.30</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.30">
 
     <label>Star Core Collapse: <span id="threshVal">0.18 M☉</span></label>
     <input id="threshold" type="range" min="0.05" max="0.60" step="0.01" value="0.18">
 
-    <label>Time Speed (1x = 50 yrs/s): <span id="speedVal">2.0x</span></label>
-    <input id="speed" type="range" min="0" max="50" step="0.5" value="2">
+    <label>Time Speed (1x = 5 yrs/s): <span id="speedVal">1.0x</span></label>
+    <input id="speed" type="range" min="0" max="10" step="0.25" value="1">
 
     <div class="btn-row">
       <button id="pauseBtn" class="secondary">Pause</button>
       <button id="resetBtn">Reset Nebula</button>
     </div>
     <div class="time-stat" id="timeStats">Elapsed: 0 Years</div>
-    <div class="stats" id="stats">Gas: 1.39 M☉ | Dust: 1000 M⊕</div>
+    <div class="stats" id="stats">Gas: 1.39 M☉ | Dust: 800 M⊕</div>
     <div class="stats" id="bodyStats">Stars: 0 | Gas Giants: 0 | Rocky: 0</div>
     <div class="legend">
       <span><i class="dot" style="background:#f472b6"></i>COM</span>
@@ -79,15 +79,15 @@ window.addEventListener('resize', () => {
   H = canvas.height = window.innerHeight;
 });
 
-// Scale: 1 AU = 4 px (so 80 AU protoplanetary nebula = 320 px radius)
-// Time: 1 Earth Year = 12 base steps (so at 60fps & 1.0x speed, 1s = 50 years; at 50x, 1s = 2,500 years)
+// Fine symplectic time-step: 1 Earth Year = 120 steps (at 60fps & 1.0x speed, 1s = 5 Earth Years)
+// G = 4 * pi^2 * (4 px/AU)^3 / (120 steps/yr)^2 = 0.17546 px^3 / (M_sun * step^2)
 const PX_PER_AU = 4.0;
-const STEPS_PER_YEAR = 12.0;
+const STEPS_PER_YEAR = 120.0;
 const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
 const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
 
-const GAS_BLOBS = 650;
-const DUST_COUNT = 1000;
+const GAS_BLOBS = 500;
+const DUST_COUNT = 800;
 const STAR_MASS_THRESHOLD = 0.08;
 const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
 
@@ -108,8 +108,8 @@ blobSprite.width = 64;
 blobSprite.height = 64;
 const bCtx = blobSprite.getContext('2d');
 const grad = bCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
-grad.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
-grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.05)');
+grad.addColorStop(0, 'rgba(56, 189, 248, 0.16)');
+grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.06)');
 grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
 bCtx.fillStyle = grad;
 bCtx.fillRect(0, 0, 64, 64);
@@ -165,182 +165,18 @@ function getSystemCOM() {
   return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass, totalMass };
 }
 
-function initSimulation() {
-  gas = [];
-  dust = [];
-  bodies = [];
-  selectedBody = null;
-  elapsedYears = 0;
-
-  const cx = W / 2, cy = H / 2;
-  cam.x = cx;
-  cam.y = cy;
-
-  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
-  const dustTotalSolar = DUST_COUNT * EARTH_MASS_IN_SOLAR;
-  const gasTotalSolar = Math.max(0.1, totalSolarMass - dustTotalSolar);
-  const blobMass = gasTotalSolar / GAS_BLOBS;
-  const spin = parseFloat(document.getElementById('spin').value);
-  const maxR = 75 * PX_PER_AU; // 75 AU radius molecular cloud core
-
-  // Centrally peaked Bonnor-Ebert style distribution (r^1.35, no hollow ring!) -> forms 1 single central star
-  for (let i = 0; i < GAS_BLOBS; i++) {
-    const r = Math.pow(Math.random(), 1.35) * maxR;
-    const angle = Math.random() * Math.PI * 2;
-    gas.push({
-      x: cx + Math.cos(angle) * r,
-      y: cy + Math.sin(angle) * r,
-      vx: 0,
-      vy: 0,
-      ax: 0,
-      ay: 0,
-      mass: blobMass
-    });
-  }
-
-  // Rocky/icy dust disk distributed from 2 AU to 65 AU
-  for (let i = 0; i < DUST_COUNT; i++) {
-    const r = (0.03 + Math.pow(Math.random(), 0.90) * 0.85) * maxR;
-    const angle = Math.random() * Math.PI * 2;
-    dust.push({
-      x: cx + Math.cos(angle) * r,
-      y: cy + Math.sin(angle) * r,
-      vx: 0,
-      vy: 0,
-      mass: EARTH_MASS_IN_SOLAR
-    });
-  }
-
-  let com = getSystemCOM();
-  for (let g of gas) { g.x -= (com.x - cx); g.y -= (com.y - cy); }
-  for (let d of dust) { d.x -= (com.x - cx); d.y -= (com.y - cy); }
-
-  // Compute exact initial gravity with consistent softening
-  const softSq = Math.pow(2.5 * PX_PER_AU, 2);
-  for (let i = 0; i < gas.length; i++) {
-    const a = gas[i];
-    for (let j = i + 1; j < gas.length; j++) {
-      const b = gas[j];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const distSq = dx * dx + dy * dy + softSq;
-      const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * invDist * invDist * invDist;
-      a.ax += dx * f * b.mass;
-      a.ay += dy * f * b.mass;
-      b.ax -= dx * f * a.mass;
-      b.ay -= dy * f * a.mass;
-    }
-  }
-
-  // Assign exact circular Keplerian velocity v = spin * sqrt(r * g_inward) so orbits stay circular!
-  for (let g of gas) {
-    const dx = g.x - cx, dy = g.y - cy, r = Math.hypot(dx, dy);
-    const gInward = r > 1 ? Math.max(0, -(g.ax * dx + g.ay * dy) / r) : 0;
-    const vCirc = Math.sqrt(r * gInward) * spin;
-    g.vx = r > 0 ? (-dy / r) * vCirc : 0;
-    g.vy = r > 0 ? (dx / r) * vCirc : 0;
-  }
-
-  for (let d of dust) {
-    const dx = d.x - cx, dy = d.y - cy, r = Math.hypot(dx, dy);
-    let ax = 0, ay = 0;
-    for (let g of gas) {
-      const gdx = g.x - d.x, gdy = g.y - d.y;
-      const distSq = gdx * gdx + gdy * gdy + softSq;
-      const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * g.mass * invDist * invDist * invDist;
-      ax += gdx * f;
-      ay += gdy * f;
-    }
-    const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
-    const vCirc = Math.sqrt(r * gInward) * spin;
-    d.vx = r > 0 ? (-dy / r) * vCirc : 0;
-    d.vy = r > 0 ? (dx / r) * vCirc : 0;
-  }
-
-  com = getSystemCOM();
-  for (let g of gas) { g.vx -= com.vx; g.vy -= com.vy; }
-  for (let d of dust) { d.vx -= com.vx; d.vy -= com.vy; }
-}
-function stepPhysics(dt = 1.0) {
-  if (dt <= 0) return;
-  elapsedYears += dt / STEPS_PER_YEAR;
-
-  const pressureCoeff = parseFloat(document.getElementById('pressure').value);
-  const threshRaw = parseFloat(document.getElementById('threshold').value);
-  const collapseThresh = threshRaw >= 0.60 ? Infinity : threshRaw;
-  const com = getSystemCOM();
-
-  const originX = com.x - GRID_SPAN / 2;
-  const originY = com.y - GRID_SPAN / 2;
-
-  // 1. Gradual Star Core Collapse (Only when gas exceeds threshold AND is at least 15 AU from any existing star)
-  if (collapseThresh < Infinity) {
-    const cellM = new Float32Array(GRID_SIZE * GRID_SIZE);
-    for (let g of gas) {
-      const gx = Math.floor((g.x - originX) / CELL_SIZE);
-      const gy = Math.floor((g.y - originY) / CELL_SIZE);
-      if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
-        cellM[gy * GRID_SIZE + gx] += g.mass;
-      }
-    }
-    for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-      if (cellM[idx] > collapseThresh) {
-        const gy = Math.floor(idx / GRID_SIZE);
-        const gx = idx % GRID_SIZE;
-        const cX = originX + (gx + 0.5) * CELL_SIZE;
-        const cY = originY + (gy + 0.5) * CELL_SIZE;
-
-        // Prevent fragmenting into multiple stars right next to an existing star
-        let nearExistingStar = false;
-        for (let b of bodies) {
-          if (b.mass >= STAR_MASS_THRESHOLD && Math.hypot(b.x - cX, b.y - cY) < 18 * PX_PER_AU) {
-            nearExistingStar = true;
-            break;
-          }
-        }
-        if (nearExistingStar) continue;
-
-        let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
-        for (let i = gas.length - 1; i >= 0; i--) {
-          const g = gas[i];
-          if (Math.floor((g.x - originX) / CELL_SIZE) === gx &&
-              Math.floor((g.y - originY) / CELL_SIZE) === gy) {
-            sumX += g.x * g.mass;
-            sumY += g.y * g.mass;
-            sumVx += g.vx * g.mass;
-            sumVy += g.vy * g.mass;
-            totalM += g.mass;
-            gas.splice(i, 1);
-          }
-        }
-        if (totalM > 0) {
-          bodies.push({
-            x: sumX / totalM,
-            y: sumY / totalM,
-            vx: sumVx / totalM,
-            vy: sumVy / totalM,
-            ax: 0,
-            ay: 0,
-            mass: totalM
-          });
-        }
-        break;
-      }
-    }
-  }
-
+function computeAllAccelerations(pressureCoeff) {
   for (let g of gas) { g.ax = 0; g.ay = 0; }
   for (let b of bodies) { b.ax = 0; b.ay = 0; }
+  for (let d of dust) { d.ax = 0; d.ay = 0; }
 
   const gasSoftSq = Math.pow(2.5 * PX_PER_AU, 2);
   const bodySoftSq = Math.pow(1.2 * PX_PER_AU, 2);
   const pressRadius = 4.5 * PX_PER_AU;
   const pressRadiusSq = pressRadius * pressRadius;
-  const pressStrength = pressureCoeff * G * 1.4;
+  const pressStrength = pressureCoeff * G * 1.2;
 
-  // 2. Pairwise Gas-Gas Gravity + SPH Thermal Pressure Support (keeps gas from collapsing too fast)
+  // 1. Pairwise Gas-Gas Gravity + SPH Thermal Pressure
   for (let i = 0; i < gas.length; i++) {
     const a = gas[i];
     for (let j = i + 1; j < gas.length; j++) {
@@ -367,28 +203,14 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // 3. Gas-Body Gravity & Gradual Core Accretion (only within tight capture radius so orbiting disk survives)
-  const slowCooling = Math.pow(0.999985, dt); // Very slow millennia-scale radiative cooling
-
-  for (let i = gas.length - 1; i >= 0; i--) {
+  // 2. Pairwise Gas-Body Gravity (Newton's 3rd Law exact)
+  for (let i = 0; i < gas.length; i++) {
     const g = gas[i];
-    let accreted = false;
-    for (let b of bodies) {
+    for (let j = 0; j < bodies.length; j++) {
+      const b = bodies[j];
       const dx = b.x - g.x;
       const dy = b.y - g.y;
-      const dSq = dx * dx + dy * dy;
-      const captureR = Math.max(2.0, Math.sqrt(b.mass) * 2.2);
-
-      if (dSq < captureR * captureR) {
-        b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
-        b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
-        b.mass += g.mass;
-        gas.splice(i, 1);
-        accreted = true;
-        break;
-      }
-
-      const distSq = dSq + bodySoftSq;
+      const distSq = dx * dx + dy * dy + bodySoftSq;
       const invDist = 1.0 / Math.sqrt(distSq);
       const f = G * invDist * invDist * invDist;
       const fx = dx * f;
@@ -398,39 +220,16 @@ function stepPhysics(dt = 1.0) {
       b.ax -= fx * g.mass;
       b.ay -= fy * g.mass;
     }
-
-    if (!accreted) {
-      g.vx = com.vx + (g.vx + g.ax * dt - com.vx) * slowCooling;
-      g.vy = com.vy + (g.vy + g.ay * dt - com.vy) * slowCooling;
-      g.x += g.vx * dt;
-      g.y += g.vy * dt;
-    }
   }
 
-  // 4. Body-Body Gravity & Mergers
+  // 3. Pairwise Body-Body Gravity
   for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i];
     for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i], b = bodies[j];
+      const b = bodies[j];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
-      const dSq = dx * dx + dy * dy;
-      const rA = Math.max(1.8, Math.sqrt(a.mass) * 1.8);
-      const rB = Math.max(1.8, Math.sqrt(b.mass) * 1.8);
-
-      if (dSq < Math.pow(rA + rB, 2)) {
-        const totalM = a.mass + b.mass;
-        a.x = (a.x * a.mass + b.x * b.mass) / totalM;
-        a.y = (a.y * a.mass + b.y * b.mass) / totalM;
-        a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
-        a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
-        a.mass = totalM;
-        if (selectedBody === b) selectedBody = a;
-        bodies.splice(j, 1);
-        j--;
-        continue;
-      }
-
-      const distSq = dSq + bodySoftSq;
+      const distSq = dx * dx + dy * dy + bodySoftSq;
       const invDist = 1.0 / Math.sqrt(distSq);
       const f = G * invDist * invDist * invDist;
       const fx = dx * f;
@@ -442,20 +241,9 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  for (let b of bodies) {
-    b.vx += b.ax * dt;
-    b.vy += b.ay * dt;
-    b.x += b.vx * dt;
-    b.y += b.vy * dt;
-  }
-    // 5. Update 1-Earth-Mass Rocky Dust with 100% Exact Newton's 3rd Law (equal & opposite reaction!)
-  const cellDustCount = new Uint16Array(GRID_SIZE * GRID_SIZE);
-
-  for (let i = dust.length - 1; i >= 0; i--) {
+  // 4. Pairwise Dust-Gas & Dust-Body Gravity (Newton's 3rd Law exact)
+  for (let i = 0; i < dust.length; i++) {
     const d = dust[i];
-    let ax = 0, ay = 0;
-
-    // Equal & opposite gravity between dust and ALL gas blobs
     for (let j = 0; j < gas.length; j++) {
       const g = gas[j];
       const dx = g.x - d.x;
@@ -465,22 +253,174 @@ function stepPhysics(dt = 1.0) {
       const f = G * invDist * invDist * invDist;
       const fx = dx * f;
       const fy = dy * f;
-      ax += fx * g.mass;
-      ay += fy * g.mass;
-      g.vx -= fx * d.mass * dt;
-      g.vy -= fy * d.mass * dt;
+      d.ax += fx * g.mass;
+      d.ay += fy * g.mass;
+      g.ax -= fx * d.mass;
+      g.ay -= fy * d.mass;
     }
-
-    // Equal & opposite gravity + accretion between dust and ALL bodies (Stars & Planets)
-    let accreted = false;
-    for (let b of bodies) {
+    for (let j = 0; j < bodies.length; j++) {
+      const b = bodies[j];
       const dx = b.x - d.x;
       const dy = b.y - d.y;
-      const dSq = dx * dx + dy * dy;
-      const captureR = b.mass >= STAR_MASS_THRESHOLD
-        ? Math.max(2.2, Math.sqrt(b.mass) * 2.0)
-        : Math.max(3.2, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.08);
+      const distSq = dx * dx + dy * dy + bodySoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * invDist * invDist * invDist;
+      const fx = dx * f;
+      const fy = dy * f;
+      d.ax += fx * b.mass;
+      d.ay += fy * b.mass;
+      b.ax -= fx * d.mass;
+      b.ay -= fy * d.mass;
+    }
+  }
+}
 
+function initSimulation() {
+  gas = [];
+  dust = [];
+  bodies = [];
+  selectedBody = null;
+  elapsedYears = 0;
+
+  const cx = W / 2, cy = H / 2;
+  cam.x = cx;
+  cam.y = cy;
+
+  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
+  const dustTotalSolar = DUST_COUNT * EARTH_MASS_IN_SOLAR;
+  const gasTotalSolar = Math.max(0.1, totalSolarMass - dustTotalSolar);
+  const blobMass = gasTotalSolar / GAS_BLOBS;
+  const spin = parseFloat(document.getElementById('spin').value);
+  const pressureCoeff = parseFloat(document.getElementById('pressure').value);
+  const maxR = 70 * PX_PER_AU;
+
+  for (let i = 0; i < GAS_BLOBS; i++) {
+    const r = Math.pow(Math.random(), 1.35) * maxR;
+    const angle = Math.random() * Math.PI * 2;
+    gas.push({
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+      vx: 0, vy: 0, ax: 0, ay: 0,
+      mass: blobMass
+    });
+  }
+
+  for (let i = 0; i < DUST_COUNT; i++) {
+    const r = (0.04 + Math.pow(Math.random(), 0.90) * 0.86) * maxR;
+    const angle = Math.random() * Math.PI * 2;
+    dust.push({
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+      vx: 0, vy: 0, ax: 0, ay: 0,
+      mass: EARTH_MASS_IN_SOLAR
+    });
+  }
+
+  let com = getSystemCOM();
+  for (let g of gas) { g.x -= (com.x - cx); g.y -= (com.y - cy); }
+  for (let d of dust) { d.x -= (com.x - cx); d.y -= (com.y - cy); }
+
+  computeAllAccelerations(pressureCoeff);
+
+  // Set exact circular orbital speed v = spin * sqrt(r * a_inward) so everything revolves around the center!
+  for (let g of gas) {
+    const dx = g.x - cx, dy = g.y - cy, r = Math.hypot(dx, dy);
+    const aInward = r > 1 ? Math.max(0, -(g.ax * dx + g.ay * dy) / r) : 0;
+    const vCirc = Math.sqrt(r * aInward) * spin;
+    g.vx = r > 0 ? (-dy / r) * vCirc : 0;
+    g.vy = r > 0 ? (dx / r) * vCirc : 0;
+  }
+
+  for (let d of dust) {
+    const dx = d.x - cx, dy = d.y - cy, r = Math.hypot(dx, dy);
+    const aInward = r > 1 ? Math.max(0, -(d.ax * dx + d.ay * dy) / r) : 0;
+    const vCirc = Math.sqrt(r * aInward) * spin;
+    d.vx = r > 0 ? (-dy / r) * vCirc : 0;
+    d.vy = r > 0 ? (dx / r) * vCirc : 0;
+  }
+
+  com = getSystemCOM();
+  for (let g of gas) { g.vx -= com.vx; g.vy -= com.vy; }
+  for (let d of dust) { d.vx -= com.vx; d.vy -= com.vy; }
+}
+function stepPhysics(dt = 1.0) {
+  if (dt <= 0) return;
+  elapsedYears += dt / STEPS_PER_YEAR;
+
+  const pressureCoeff = parseFloat(document.getElementById('pressure').value);
+  const threshRaw = parseFloat(document.getElementById('threshold').value);
+  const collapseThresh = threshRaw >= 0.60 ? Infinity : threshRaw;
+  const com = getSystemCOM();
+
+  // Symplectic Velocity-Verlet Step 1: Half-step velocity & full-step position
+  const halfDt = 0.5 * dt;
+  const slowCooling = Math.pow(0.999992, dt);
+
+  for (let g of gas) {
+    g.vx = com.vx + (g.vx + g.ax * halfDt - com.vx) * slowCooling;
+    g.vy = com.vy + (g.vy + g.ay * halfDt - com.vy) * slowCooling;
+    g.x += g.vx * dt;
+    g.y += g.vy * dt;
+  }
+  for (let b of bodies) {
+    b.vx += b.ax * halfDt;
+    b.vy += b.ay * halfDt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+  }
+  for (let d of dust) {
+    d.vx += d.ax * halfDt;
+    d.vy += d.ay * halfDt;
+    d.x += d.vx * dt;
+    d.y += d.vy * dt;
+  }
+
+  // Recompute exact forces at new positions
+  computeAllAccelerations(pressureCoeff);
+
+  // Symplectic Velocity-Verlet Step 2: Second half-step velocity (conserves circular orbits!)
+  for (let g of gas) {
+    g.vx += g.ax * halfDt;
+    g.vy += g.ay * halfDt;
+  }
+  for (let b of bodies) {
+    b.vx += b.ax * halfDt;
+    b.vy += b.ay * halfDt;
+  }
+  for (let d of dust) {
+    d.vx += d.ax * halfDt;
+    d.vy += d.ay * halfDt;
+  }
+
+  // Accretion: Gas onto Bodies
+  for (let i = gas.length - 1; i >= 0; i--) {
+    const g = gas[i];
+    for (let b of bodies) {
+      const dSq = Math.pow(b.x - g.x, 2) + Math.pow(b.y - g.y, 2);
+      const captureR = Math.max(2.0, Math.sqrt(b.mass) * 2.2);
+      if (dSq < captureR * captureR) {
+        b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
+        b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
+        b.mass += g.mass;
+        gas.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  // Accretion & Dust Density Grid
+  const originX = com.x - GRID_SPAN / 2;
+  const originY = com.y - GRID_SPAN / 2;
+  const cellDustCount = new Uint16Array(GRID_SIZE * GRID_SIZE);
+
+  for (let i = dust.length - 1; i >= 0; i--) {
+    const d = dust[i];
+    let accreted = false;
+    for (let b of bodies) {
+      const dSq = Math.pow(b.x - d.x, 2) + Math.pow(b.y - d.y, 2);
+      const captureR = b.mass >= STAR_MASS_THRESHOLD
+        ? Math.max(2.0, Math.sqrt(b.mass) * 1.8)
+        : Math.max(3.2, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.08);
       if (dSq < captureR * captureR) {
         b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
         b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
@@ -489,37 +429,90 @@ function stepPhysics(dt = 1.0) {
         accreted = true;
         break;
       }
-
-      const distSq = dSq + bodySoftSq;
-      const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * invDist * invDist * invDist;
-      const fx = dx * f;
-      const fy = dy * f;
-      ax += fx * b.mass;
-      ay += fy * b.mass;
-      // Reaction pull back on the star/planet so total momentum stays strictly zero!
-      b.vx -= fx * d.mass * dt;
-      b.vy -= fy * d.mass * dt;
     }
-
     if (!accreted) {
       const gx = Math.floor((d.x - originX) / CELL_SIZE);
       const gy = Math.floor((d.y - originY) / CELL_SIZE);
       if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
         cellDustCount[gy * GRID_SIZE + gx]++;
       }
-      d.vx += ax * dt;
-      d.vy += ay * dt;
-      d.x += d.vx * dt;
-      d.y += d.vy * dt;
     }
   }
 
-  // Slow planetesimal nucleation: only after a central star exists AND >= 28 grains pile up >= 6 AU away
+  // Body-Body Mergers
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      const a = bodies[i], b = bodies[j];
+      const dSq = Math.pow(b.x - a.x, 2) + Math.pow(b.y - a.y, 2);
+      const rA = Math.max(1.8, Math.sqrt(a.mass) * 1.8);
+      const rB = Math.max(1.8, Math.sqrt(b.mass) * 1.8);
+      if (dSq < Math.pow(rA + rB, 2)) {
+        const totalM = a.mass + b.mass;
+        a.x = (a.x * a.mass + b.x * b.mass) / totalM;
+        a.y = (a.y * a.mass + b.y * b.mass) / totalM;
+        a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
+        a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
+        a.mass = totalM;
+        if (selectedBody === b) selectedBody = a;
+        bodies.splice(j, 1);
+        j--;
+      }
+    }
+  }
+
+  // Star Core Collapse
+  if (collapseThresh < Infinity) {
+    const cellM = new Float32Array(GRID_SIZE * GRID_SIZE);
+    for (let g of gas) {
+      const gx = Math.floor((g.x - originX) / CELL_SIZE);
+      const gy = Math.floor((g.y - originY) / CELL_SIZE);
+      if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
+        cellM[gy * GRID_SIZE + gx] += g.mass;
+      }
+    }
+    for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
+      if (cellM[idx] > collapseThresh) {
+        const gy = Math.floor(idx / GRID_SIZE);
+        const gx = idx % GRID_SIZE;
+        const cX = originX + (gx + 0.5) * CELL_SIZE;
+        const cY = originY + (gy + 0.5) * CELL_SIZE;
+
+        let nearStar = false;
+        for (let b of bodies) {
+          if (b.mass >= STAR_MASS_THRESHOLD && Math.hypot(b.x - cX, b.y - cY) < 18 * PX_PER_AU) {
+            nearStar = true;
+            break;
+          }
+        }
+        if (nearStar) continue;
+
+        let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
+        for (let i = gas.length - 1; i >= 0; i--) {
+          const g = gas[i];
+          if (Math.floor((g.x - originX) / CELL_SIZE) === gx &&
+              Math.floor((g.y - originY) / CELL_SIZE) === gy) {
+            sumX += g.x * g.mass;
+            sumY += g.y * g.mass;
+            sumVx += g.vx * g.mass;
+            sumVy += g.vy * g.mass;
+            totalM += g.mass;
+            gas.splice(i, 1);
+          }
+        }
+        if (totalM > 0) {
+          bodies.push({ x: sumX / totalM, y: sumY / totalM, vx: sumVx / totalM, vy: sumVy / totalM, ax: 0, ay: 0, mass: totalM });
+          computeAllAccelerations(pressureCoeff);
+        }
+        break;
+      }
+    }
+  }
+
+  // Slow Planetesimal Nucleation
   const hasStar = bodies.some(b => b.mass >= STAR_MASS_THRESHOLD);
   if (hasStar && bodies.length < 9) {
     for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-      if (cellDustCount[idx] >= 28) {
+      if (cellDustCount[idx] >= 25) {
         const gy = Math.floor(idx / GRID_SIZE);
         const gx = idx % GRID_SIZE;
         const cX = originX + (gx + 0.5) * CELL_SIZE;
@@ -548,22 +541,14 @@ function stepPhysics(dt = 1.0) {
           }
         }
         if (totalM > 0) {
-          bodies.push({
-            x: sumX / totalM,
-            y: sumY / totalM,
-            vx: sumVx / totalM,
-            vy: sumVy / totalM,
-            ax: 0,
-            ay: 0,
-            mass: totalM
-          });
+          bodies.push({ x: sumX / totalM, y: sumY / totalM, vx: sumVx / totalM, vy: sumVy / totalM, ax: 0, ay: 0, mass: totalM });
+          computeAllAccelerations(pressureCoeff);
         }
         break;
       }
     }
   }
 }
-
 function render() {
   const com = getSystemCOM();
   cam.x = com.x;
@@ -588,7 +573,6 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
-  // Draw 10 AU and 40 AU Reference Rings
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
@@ -681,8 +665,9 @@ function loop() {
   if (!isPaused) {
     const simSpeed = parseFloat(document.getElementById('speed').value);
     if (simSpeed > 0) {
+      // At 1.0x speed, 10 steps/frame = 600 steps/sec = 5 Earth Years/sec with fine symplectic sub-steps
       const targetSteps = simSpeed * 10;
-      const subSteps = Math.min(20, Math.max(1, Math.ceil(simSpeed * 0.5)));
+      const subSteps = Math.min(25, Math.max(4, Math.ceil(simSpeed * 2)));
       const dt = targetSteps / subSteps;
       for (let s = 0; s < subSteps; s++) {
         stepPhysics(dt);
@@ -718,10 +703,6 @@ document.getElementById('resetBtn').addEventListener('click', initSimulation);
 
 initSimulation();
 loop();
-</script>
-</body>
-</html>
-
 </script>
 </body>
 </html>
