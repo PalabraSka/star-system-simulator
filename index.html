@@ -42,8 +42,8 @@
     <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.95</span></label>
     <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.95">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.30</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.30">
+    <label>Gas Pressure (Heat): <span id="pressVal">0.25</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.25">
 
     <label>Gas Jeans Collapse: <span id="threshVal">0.08 M☉</span></label>
     <input id="threshold" type="range" min="0.02" max="0.50" step="0.01" value="0.08">
@@ -85,7 +85,7 @@ const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
 const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
 
 const GRID_SIZE = 48;
-const GRID_SPAN = 80 * PX_PER_AU;
+const GRID_SPAN = 96 * PX_PER_AU;
 const CELL_SIZE = GRID_SPAN / GRID_SIZE;
 const DUST_COUNT = 1500;
 const STAR_MASS_THRESHOLD = 0.08;
@@ -178,7 +178,7 @@ function getSystemCOM() {
 function rebuildGasGravityField() {
   fieldAx.fill(0);
   fieldAy.fill(0);
-  const cellSoftSq = Math.pow(1.2 * PX_PER_AU, 2);
+  const cellSoftSq = Math.pow(1.0 * PX_PER_AU, 2);
 
   const sources = [];
   for (let gy = 0; gy < GRID_SIZE; gy += 2) {
@@ -288,10 +288,10 @@ function initSimulation() {
     for (let gx = 0; gx < GRID_SIZE; gx++) {
       const x = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
       const r = Math.hypot(x - cx, y - cy);
-      if (r >= 0.8 * PX_PER_AU && r <= maxR) {
+      if (r <= maxR) {
         const angle = Math.atan2(y - cy, x - cx);
-        const clump = 1.0 + 0.14 * Math.sin(angle * 2 + r * 0.03) + (Math.random() - 0.5) * 0.10;
-        const w = Math.pow(r / PX_PER_AU, -0.75) * Math.max(0.2, clump);
+        const clump = 1.0 + 0.12 * Math.sin(angle * 2 + r * 0.04) + (Math.random() - 0.5) * 0.08;
+        const w = Math.exp(-r / (7.5 * PX_PER_AU)) * Math.max(0.2, clump);
         gasMass[gy * GRID_SIZE + gx] = w;
         rawWeightSum += w;
       }
@@ -303,7 +303,7 @@ function initSimulation() {
   }
 
   for (let i = 0; i < DUST_COUNT; i++) {
-    const r = (0.05 + Math.pow(Math.random(), 0.72) * 0.95) * maxR;
+    const r = (0.05 + Math.pow(Math.random(), 0.65) * 0.90) * maxR;
     const angle = Math.random() * Math.PI * 2;
     dust.push({
       x: cx + Math.cos(angle) * r,
@@ -328,8 +328,8 @@ function initSimulation() {
       const { ax, ay } = getAccelAt(x, y);
       const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
       const vCirc = Math.sqrt(r * gInward) * spin;
-      gasVx[idx] = (-dy / r) * vCirc;
-      gasVy[idx] = (dx / r) * vCirc;
+      gasVx[idx] = r > 0 ? (-dy / r) * vCirc : 0;
+      gasVy[idx] = r > 0 ? (dx / r) * vCirc : 0;
     }
   }
 
@@ -359,7 +359,7 @@ function stepPhysics(dt = 1.0) {
   rebuildGasGravityField();
 
   const drag = Math.pow(0.99996, dt);
-  const pressScale = pressureCoeff * 0.08;
+  const pressScale = pressureCoeff * 0.06;
 
   for (let gy = 1; gy < GRID_SIZE - 1; gy++) {
     const cy = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
@@ -373,8 +373,8 @@ function stepPhysics(dt = 1.0) {
 
       const dMx = gasMass[idx + 1] - gasMass[idx - 1];
       const dMy = gasMass[idx + GRID_SIZE] - gasMass[idx - GRID_SIZE];
-      ax += -(dMx / (m + 0.01)) * pressScale;
-      ay += -(dMy / (m + 0.01)) * pressScale;
+      ax += -(dMx / (m + 0.02)) * pressScale;
+      ay += -(dMy / (m + 0.02)) * pressScale;
 
       gasVx[idx] = com.vx + (gasVx[idx] + ax * dt - com.vx) * drag;
       gasVy[idx] = com.vy + (gasVy[idx] + ay * dt - com.vy) * drag;
@@ -393,28 +393,26 @@ function stepPhysics(dt = 1.0) {
 
       const vx = gasVx[idx];
       const vy = gasVy[idx];
-      const newGx = gx + ((vx - com.vx) * dt) / CELL_SIZE;
-      const newGy = gy + ((vy - com.vy) * dt) / CELL_SIZE;
+      const newGx = Math.max(0, Math.min(GRID_SIZE - 1.001, gx + ((vx - com.vx) * dt) / CELL_SIZE));
+      const newGy = Math.max(0, Math.min(GRID_SIZE - 1.001, gy + ((vy - com.vy) * dt) / CELL_SIZE));
 
       const ix = Math.floor(newGx);
       const iy = Math.floor(newGy);
-      if (ix >= 0 && ix < GRID_SIZE - 1 && iy >= 0 && iy < GRID_SIZE - 1) {
-        const tx = newGx - ix;
-        const ty = newGy - iy;
-        const weights = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
-        const targets = [
-          iy * GRID_SIZE + ix,
-          iy * GRID_SIZE + ix + 1,
-          (iy + 1) * GRID_SIZE + ix,
-          (iy + 1) * GRID_SIZE + ix + 1
-        ];
-        for (let k = 0; k < 4; k++) {
-          const wm = m * weights[k];
-          const tIdx = targets[k];
-          nextGasMass[tIdx] += wm;
-          nextGasVx[tIdx] += vx * wm;
-          nextGasVy[tIdx] += vy * wm;
-        }
+      const tx = newGx - ix;
+      const ty = newGy - iy;
+      const weights = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
+      const targets = [
+        iy * GRID_SIZE + ix,
+        iy * GRID_SIZE + ix + 1,
+        (iy + 1) * GRID_SIZE + ix,
+        (iy + 1) * GRID_SIZE + ix + 1
+      ];
+      for (let k = 0; k < 4; k++) {
+        const wm = m * weights[k];
+        const tIdx = targets[k];
+        nextGasMass[tIdx] += wm;
+        nextGasVx[tIdx] += vx * wm;
+        nextGasVy[tIdx] += vy * wm;
       }
     }
   }
@@ -474,7 +472,7 @@ function stepPhysics(dt = 1.0) {
     let accreted = false;
     for (let b of bodies) {
       const dist = Math.hypot(b.x - d.x, b.y - d.y);
-      const captureR = Math.max(2.4, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.045);
+      const captureR = Math.max(2.6, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.05);
       if (dist < captureR) {
         b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
         b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
@@ -491,11 +489,23 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  if (bodies.length < 15) {
+  if (bodies.length < 10) {
     for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-      if (cellDustCount[idx] >= 18) {
+      if (cellDustCount[idx] >= 35) {
         const gy = Math.floor(idx / GRID_SIZE);
         const gx = idx % GRID_SIZE;
+        const cellX = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
+        const cellY = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+
+        let tooClose = false;
+        for (let b of bodies) {
+          if (Math.hypot(b.x - cellX, b.y - cellY) < 3.5 * PX_PER_AU) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+
         let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
         for (let i = dust.length - 1; i >= 0; i--) {
           const d = dust[i];
@@ -571,7 +581,6 @@ function stepPhysics(dt = 1.0) {
     b.y += b.vy * dt;
   }
 }
-
 function render() {
   const com = getSystemCOM();
   cam.x = com.x;
