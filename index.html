@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Protoplanetary Disk: Smooth Gas + Rocky Dust</title>
+  <title>2D Protoplanetary Disk: Exact N-Body SPH + Dust</title>
   <style>
     body { margin: 0; background: #060811; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; cursor: crosshair; }
@@ -34,16 +34,16 @@
 </head>
 <body>
   <div id="ui">
-    <h3>Protoplanetary Disk (SPH + Dust)</h3>
+    <h3>Protoplanetary Disk (Exact N-Body)</h3>
     
     <label>Initial Cloud Mass: <span id="massVal">1.50 M☉</span></label>
     <input id="initMass" type="range" min="0.5" max="4.0" step="0.25" value="1.5">
 
-    <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.96</span></label>
-    <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.96">
+    <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.90</span></label>
+    <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.90">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.30</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.30">
+    <label>Gas Pressure (Heat): <span id="pressVal">0.25</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.25">
 
     <label>Gas Jeans Collapse: <span id="threshVal">0.08 M☉</span></label>
     <input id="threshold" type="range" min="0.02" max="0.50" step="0.01" value="0.08">
@@ -56,7 +56,7 @@
       <button id="resetBtn">Reset Disk</button>
     </div>
     <div class="time-stat" id="timeStats">Elapsed: 0.00 Earth Years</div>
-    <div class="stats" id="stats">Gas: 1.49 M☉ | Dust: 1500 M⊕</div>
+    <div class="stats" id="stats">Gas: 1.50 M☉ | Dust: 1000 M⊕</div>
     <div class="stats" id="bodyStats">Stars: 0 | Gas Giants: 0 | Rocky: 0</div>
     <div class="legend">
       <span><i class="dot" style="background:#f472b6"></i>COM</span>
@@ -84,38 +84,30 @@ const STEPS_PER_YEAR = 600.0;
 const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
 const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
 
+const GAS_BLOBS = 650;
+const DUST_COUNT = 1000;
+const STAR_MASS_THRESHOLD = 0.08;
+const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
+
 const GRID_SIZE = 48;
 const GRID_SPAN = 100 * PX_PER_AU;
 const CELL_SIZE = GRID_SPAN / GRID_SIZE;
-const GAS_BLOBS = 700;   // Smooth overlapping SPH gas clouds (no square grid advection!)
-const DUST_COUNT = 1500; // 1500 x 1 Earth Mass rocky/icy dust grains
-const STAR_MASS_THRESHOLD = 0.08;
-const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
 
 let gas = [];
 let dust = [];
 let bodies = [];
 let selectedBody = null;
 let elapsedYears = 0;
-
-let gasDensity = new Float32Array(GRID_SIZE * GRID_SIZE);
-let gasMomX = new Float32Array(GRID_SIZE * GRID_SIZE);
-let gasMomY = new Float32Array(GRID_SIZE * GRID_SIZE);
-let fieldAx = new Float32Array(GRID_SIZE * GRID_SIZE);
-let fieldAy = new Float32Array(GRID_SIZE * GRID_SIZE);
-
-let gridOrigin = { x: W / 2 - GRID_SPAN / 2, y: H / 2 - GRID_SPAN / 2 };
 let cam = { x: W / 2, y: H / 2, zoom: 1.0, targetZoom: 1.0 };
 let isPaused = false;
 
-// Pre-rendered soft radial glow sprite for smooth nebula rendering at 60 FPS
 const blobSprite = document.createElement('canvas');
 blobSprite.width = 64;
 blobSprite.height = 64;
 const bCtx = blobSprite.getContext('2d');
 const grad = bCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
-grad.addColorStop(0, 'rgba(56, 189, 248, 0.14)');
-grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.05)');
+grad.addColorStop(0, 'rgba(56, 189, 248, 0.16)');
+grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.06)');
 grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
 bCtx.fillStyle = grad;
 bCtx.fillRect(0, 0, 64, 64);
@@ -171,107 +163,6 @@ function getSystemCOM() {
   return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass, totalMass };
 }
 
-function rebuildGasField(com) {
-  gridOrigin.x = com.x - GRID_SPAN / 2;
-  gridOrigin.y = com.y - GRID_SPAN / 2;
-
-  gasDensity.fill(0);
-  gasMomX.fill(0);
-  gasMomY.fill(0);
-  fieldAx.fill(0);
-  fieldAy.fill(0);
-
-  const cellMass = new Float32Array(GRID_SIZE * GRID_SIZE);
-  const cellX = new Float32Array(GRID_SIZE * GRID_SIZE);
-  const cellY = new Float32Array(GRID_SIZE * GRID_SIZE);
-
-  for (let i = 0; i < gas.length; i++) {
-    const g = gas[i];
-    const gx = Math.floor((g.x - gridOrigin.x) / CELL_SIZE);
-    const gy = Math.floor((g.y - gridOrigin.y) / CELL_SIZE);
-    if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
-      const idx = gy * GRID_SIZE + gx;
-      gasDensity[idx] += g.mass;
-      gasMomX[idx] += g.vx * g.mass;
-      gasMomY[idx] += g.vy * g.mass;
-      cellMass[idx] += g.mass;
-      cellX[idx] += g.x * g.mass;
-      cellY[idx] += g.y * g.mass;
-    }
-  }
-
-  const sources = [];
-  for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-    if (cellMass[idx] > 1e-8) {
-      sources.push({
-        x: cellX[idx] / cellMass[idx],
-        y: cellY[idx] / cellMass[idx],
-        m: cellMass[idx]
-      });
-    }
-  }
-
-  const softSq = Math.pow(1.4 * PX_PER_AU, 2);
-  for (let gy = 0; gy < GRID_SIZE; gy++) {
-    const py = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
-    for (let gx = 0; gx < GRID_SIZE; gx++) {
-      const px = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
-      let ax = 0, ay = 0;
-      for (let s = 0; s < sources.length; s++) {
-        const src = sources[s];
-        const dx = src.x - px;
-        const dy = src.y - py;
-        const distSq = dx * dx + dy * dy + softSq;
-        const invDist = 1.0 / Math.sqrt(distSq);
-        const f = G * src.m * invDist * invDist * invDist;
-        ax += dx * f;
-        ay += dy * f;
-      }
-      const idx = gy * GRID_SIZE + gx;
-      fieldAx[idx] = ax;
-      fieldAy[idx] = ay;
-    }
-  }
-}
-
-function getAccelAt(px, py, skipBodyIdx = -1) {
-  let ax = 0, ay = 0;
-
-  const fx = (px - gridOrigin.x) / CELL_SIZE - 0.5;
-  const fy = (py - gridOrigin.y) / CELL_SIZE - 0.5;
-  const gx = Math.floor(fx);
-  const gy = Math.floor(fy);
-
-  if (gx >= 0 && gx < GRID_SIZE - 1 && gy >= 0 && gy < GRID_SIZE - 1) {
-    const tx = fx - gx;
-    const ty = fy - gy;
-    const i00 = gy * GRID_SIZE + gx;
-    const i10 = i00 + 1;
-    const i01 = i00 + GRID_SIZE;
-    const i11 = i01 + 1;
-
-    ax = (fieldAx[i00] * (1 - tx) + fieldAx[i10] * tx) * (1 - ty) +
-         (fieldAx[i01] * (1 - tx) + fieldAx[i11] * tx) * ty;
-    ay = (fieldAy[i00] * (1 - tx) + fieldAy[i10] * tx) * (1 - ty) +
-         (fieldAy[i01] * (1 - tx) + fieldAy[i11] * tx) * ty;
-  }
-
-  const bodySoftSq = Math.pow(0.35 * PX_PER_AU, 2);
-  for (let j = 0; j < bodies.length; j++) {
-    if (j === skipBodyIdx) continue;
-    const b = bodies[j];
-    const dx = b.x - px;
-    const dy = b.y - py;
-    const distSq = dx * dx + dy * dy + bodySoftSq;
-    const invDist = 1.0 / Math.sqrt(distSq);
-    const f = G * b.mass * invDist * invDist * invDist;
-    ax += dx * f;
-    ay += dy * f;
-  }
-
-  return { ax, ay };
-}
-
 function initSimulation() {
   gas = [];
   dust = [];
@@ -288,22 +179,24 @@ function initSimulation() {
   const gasTotalSolar = Math.max(0.1, totalSolarMass - dustTotalSolar);
   const blobMass = gasTotalSolar / GAS_BLOBS;
   const spin = parseFloat(document.getElementById('spin').value);
-  const maxR = 30 * PX_PER_AU;
+  const maxR = 28 * PX_PER_AU;
 
   for (let i = 0; i < GAS_BLOBS; i++) {
-    const r = (0.04 + Math.pow(Math.random(), 0.78) * 0.96) * maxR;
+    const r = (0.04 + Math.pow(Math.random(), 0.85) * 0.96) * maxR;
     const angle = Math.random() * Math.PI * 2;
     gas.push({
       x: cx + Math.cos(angle) * r,
       y: cy + Math.sin(angle) * r,
       vx: 0,
       vy: 0,
+      ax: 0,
+      ay: 0,
       mass: blobMass
     });
   }
 
   for (let i = 0; i < DUST_COUNT; i++) {
-    const r = (0.05 + Math.pow(Math.random(), 0.72) * 0.92) * maxR;
+    const r = (0.05 + Math.pow(Math.random(), 0.75) * 0.90) * maxR;
     const angle = Math.random() * Math.PI * 2;
     dust.push({
       x: cx + Math.cos(angle) * r,
@@ -318,12 +211,28 @@ function initSimulation() {
   for (let g of gas) { g.x -= (com.x - cx); g.y -= (com.y - cy); }
   for (let d of dust) { d.x -= (com.x - cx); d.y -= (com.y - cy); }
 
-  rebuildGasField({ x: cx, y: cy, vx: 0, vy: 0 });
+  // Compute exact pairwise gravitational acceleration at t = 0
+  const softSq = Math.pow(1.6 * PX_PER_AU, 2);
+  for (let i = 0; i < gas.length; i++) {
+    const a = gas[i];
+    for (let j = i + 1; j < gas.length; j++) {
+      const b = gas[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const distSq = dx * dx + dy * dy + softSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * invDist * invDist * invDist;
+      a.ax += dx * f * b.mass;
+      a.ay += dy * f * b.mass;
+      b.ax -= dx * f * a.mass;
+      b.ay -= dy * f * a.mass;
+    }
+  }
 
+  // Set exact circular speed v = spin * sqrt(r * g_inward)
   for (let g of gas) {
     const dx = g.x - cx, dy = g.y - cy, r = Math.hypot(dx, dy);
-    const { ax, ay } = getAccelAt(g.x, g.y);
-    const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
+    const gInward = r > 1 ? Math.max(0, -(g.ax * dx + g.ay * dy) / r) : 0;
     const vCirc = Math.sqrt(r * gInward) * spin;
     g.vx = r > 0 ? (-dy / r) * vCirc : 0;
     g.vy = r > 0 ? (dx / r) * vCirc : 0;
@@ -331,11 +240,19 @@ function initSimulation() {
 
   for (let d of dust) {
     const dx = d.x - cx, dy = d.y - cy, r = Math.hypot(dx, dy);
-    const { ax, ay } = getAccelAt(d.x, d.y);
+    let ax = 0, ay = 0;
+    for (let g of gas) {
+      const gdx = g.x - d.x, gdy = g.y - d.y;
+      const distSq = gdx * gdx + gdy * gdy + softSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * g.mass * invDist * invDist * invDist;
+      ax += gdx * f;
+      ay += gdy * f;
+    }
     const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
     const vCirc = Math.sqrt(r * gInward) * spin;
-    d.vx = (-dy / r) * vCirc + (Math.random() - 0.5) * 0.008;
-    d.vy = (dx / r) * vCirc + (Math.random() - 0.5) * 0.008;
+    d.vx = (-dy / r) * vCirc + (Math.random() - 0.5) * 0.006;
+    d.vy = (dx / r) * vCirc + (Math.random() - 0.5) * 0.006;
   }
 
   com = getSystemCOM();
@@ -351,67 +268,101 @@ function stepPhysics(dt = 1.0) {
   const collapseThresh = threshRaw >= 0.50 ? Infinity : threshRaw;
   const com = getSystemCOM();
 
-  rebuildGasField(com);
+  const originX = com.x - GRID_SPAN / 2;
+  const originY = com.y - GRID_SPAN / 2;
 
-  // 1. Direct Gas Jeans Collapse (Dense gas regions -> Stars / Brown Dwarfs)
+  // 1. Check for Jeans Collapse in dense gas regions
   if (collapseThresh < Infinity) {
-    for (let gy = 1; gy < GRID_SIZE - 1; gy++) {
-      for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
-        const idx = gy * GRID_SIZE + gx;
-        if (gasDensity[idx] > collapseThresh) {
-          let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
-          for (let i = gas.length - 1; i >= 0; i--) {
-            const g = gas[i];
-            if (Math.floor((g.x - gridOrigin.x) / CELL_SIZE) === gx &&
-                Math.floor((g.y - gridOrigin.y) / CELL_SIZE) === gy) {
-              sumX += g.x * g.mass;
-              sumY += g.y * g.mass;
-              sumVx += g.vx * g.mass;
-              sumVy += g.vy * g.mass;
-              totalM += g.mass;
-              gas.splice(i, 1);
-            }
-          }
-          if (totalM > 0) {
-            bodies.push({
-              x: sumX / totalM,
-              y: sumY / totalM,
-              vx: sumVx / totalM,
-              vy: sumVy / totalM,
-              mass: totalM
-            });
+    const cellM = new Float32Array(GRID_SIZE * GRID_SIZE);
+    for (let g of gas) {
+      const gx = Math.floor((g.x - originX) / CELL_SIZE);
+      const gy = Math.floor((g.y - originY) / CELL_SIZE);
+      if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
+        cellM[gy * GRID_SIZE + gx] += g.mass;
+      }
+    }
+    for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
+      if (cellM[idx] > collapseThresh) {
+        const gy = Math.floor(idx / GRID_SIZE);
+        const gx = idx % GRID_SIZE;
+        let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
+        for (let i = gas.length - 1; i >= 0; i--) {
+          const g = gas[i];
+          if (Math.floor((g.x - originX) / CELL_SIZE) === gx &&
+              Math.floor((g.y - originY) / CELL_SIZE) === gy) {
+            sumX += g.x * g.mass;
+            sumY += g.y * g.mass;
+            sumVx += g.vx * g.mass;
+            sumVy += g.vy * g.mass;
+            totalM += g.mass;
+            gas.splice(i, 1);
           }
         }
+        if (totalM > 0) {
+          bodies.push({
+            x: sumX / totalM,
+            y: sumY / totalM,
+            vx: sumVx / totalM,
+            vy: sumVy / totalM,
+            ax: 0,
+            ay: 0,
+            mass: totalM
+          });
+        }
+        break;
       }
     }
   }
 
-  const drag = Math.pow(0.99996, dt);
-  const pressScale = pressureCoeff * 0.04;
+  // Reset accelerations
+  for (let g of gas) { g.ax = 0; g.ay = 0; }
+  for (let b of bodies) { b.ax = 0; b.ay = 0; }
 
-  // 2. Update Smooth SPH Gas Blobs (Circular Gravity + Thermal Pressure + Gentle Cooling)
+  const gasSoftSq = Math.pow(1.6 * PX_PER_AU, 2);
+  const bodySoftSq = Math.pow(0.35 * PX_PER_AU, 2);
+  const pressRadius = 2.4 * PX_PER_AU;
+  const pressRadiusSq = pressRadius * pressRadius;
+  const pressStrength = pressureCoeff * G * 0.8;
+
+  // 2. Exact Pairwise Gas-Gas Gravity + Short-Range SPH Thermal Repulsion (Newton's 3rd Law exact!)
+  for (let i = 0; i < gas.length; i++) {
+    const a = gas[i];
+    for (let j = i + 1; j < gas.length; j++) {
+      const b = gas[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dSq = dx * dx + dy * dy;
+      const distSq = dSq + gasSoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      let f = G * invDist * invDist * invDist;
+
+      // Short-range thermal pressure push when gas blobs overlap (< 2.4 AU)
+      if (dSq < pressRadiusSq && dSq > 1e-4 && pressStrength > 0) {
+        const d = Math.sqrt(dSq);
+        const overlap = 1.0 - d / pressRadius;
+        f -= (pressStrength * overlap) / (d * gasSoftSq);
+      }
+
+      const fx = dx * f;
+      const fy = dy * f;
+      a.ax += fx * b.mass;
+      a.ay += fy * b.mass;
+      b.ax -= fx * a.mass;
+      b.ay -= fy * a.mass;
+    }
+  }
+
+  // 3. Exact Gas-Body Gravity & Accretion
   for (let i = gas.length - 1; i >= 0; i--) {
     const g = gas[i];
-    let { ax, ay } = getAccelAt(g.x, g.y);
-
-    const gx = Math.floor((g.x - gridOrigin.x) / CELL_SIZE);
-    const gy = Math.floor((g.y - gridOrigin.y) / CELL_SIZE);
-    if (gx > 0 && gx < GRID_SIZE - 1 && gy > 0 && gy < GRID_SIZE - 1 && pressScale > 0) {
-      const idx = gy * GRID_SIZE + gx;
-      const dMx = gasDensity[idx + 1] - gasDensity[idx - 1];
-      const dMy = gasDensity[idx + GRID_SIZE] - gasDensity[idx - GRID_SIZE];
-      ax += -(dMx / (gasDensity[idx] + 0.03)) * pressScale;
-      ay += -(dMy / (gasDensity[idx] + 0.03)) * pressScale;
-    }
-
-    g.vx = com.vx + (g.vx + ax * dt - com.vx) * drag;
-    g.vy = com.vy + (g.vy + ay * dt - com.vy) * drag;
-
     let accreted = false;
     for (let b of bodies) {
-      const dist = Math.hypot(b.x - g.x, b.y - g.y);
-      const captureR = Math.max(3.0, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.05);
-      if (dist < captureR) {
+      const dx = b.x - g.x;
+      const dy = b.y - g.y;
+      const dSq = dx * dx + dy * dy;
+      const captureR = Math.max(2.8, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.045);
+
+      if (dSq < captureR * captureR) {
         b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
         b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
         b.mass += g.mass;
@@ -419,43 +370,93 @@ function stepPhysics(dt = 1.0) {
         accreted = true;
         break;
       }
+
+      const distSq = dSq + bodySoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * invDist * invDist * invDist;
+      const fx = dx * f;
+      const fy = dy * f;
+      g.ax += fx * b.mass;
+      g.ay += fy * b.mass;
+      b.ax -= fx * g.mass;
+      b.ay -= fy * g.mass;
     }
 
     if (!accreted) {
+      const drag = Math.pow(0.99996, dt);
+      g.vx = com.vx + (g.vx + g.ax * dt - com.vx) * drag;
+      g.vy = com.vy + (g.vy + g.ay * dt - com.vy) * drag;
       g.x += g.vx * dt;
       g.y += g.vy * dt;
     }
   }
 
-  // 3. Update 1-Earth-Mass Rocky Dust Grains
+  // 4. Exact Body-Body Gravity & Mergers
+  for (let i = 0; i < bodies.length; i++) {
+    for (let j = i + 1; j < bodies.length; j++) {
+      const a = bodies[i], b = bodies[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dSq = dx * dx + dy * dy;
+      const rA = Math.max(2.0, Math.sqrt(a.mass / EARTH_MASS_IN_SOLAR) * 0.035);
+      const rB = Math.max(2.0, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.035);
+
+      if (dSq < Math.pow(rA + rB, 2)) {
+        const totalM = a.mass + b.mass;
+        a.x = (a.x * a.mass + b.x * b.mass) / totalM;
+        a.y = (a.y * a.mass + b.y * b.mass) / totalM;
+        a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
+        a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
+        a.mass = totalM;
+        if (selectedBody === b) selectedBody = a;
+        bodies.splice(j, 1);
+        j--;
+        continue;
+      }
+
+      const distSq = dSq + bodySoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * invDist * invDist * invDist;
+      const fx = dx * f;
+      const fy = dy * f;
+      a.ax += fx * b.mass;
+      a.ay += fy * b.mass;
+      b.ax -= fx * a.mass;
+      b.ay -= fy * a.mass;
+    }
+  }
+
+  for (let b of bodies) {
+    b.vx += b.ax * dt;
+    b.vy += b.ay * dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+  }
+  // 5. Update 1-Earth-Mass Rocky Dust Grains (pulled by gas blobs + bodies)
   const cellDustCount = new Uint16Array(GRID_SIZE * GRID_SIZE);
 
   for (let i = dust.length - 1; i >= 0; i--) {
     const d = dust[i];
-    const { ax, ay } = getAccelAt(d.x, d.y);
-    d.vx += ax * dt;
-    d.vy += ay * dt;
+    let ax = 0, ay = 0;
 
-    const gx = Math.floor((d.x - gridOrigin.x) / CELL_SIZE);
-    const gy = Math.floor((d.y - gridOrigin.y) / CELL_SIZE);
-    if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
-      const idx = gy * GRID_SIZE + gx;
-      cellDustCount[idx]++;
-      const localGas = gasDensity[idx];
-      if (localGas > 1e-5) {
-        const gVx = gasMomX[idx] / localGas;
-        const gVy = gasMomY[idx] / localGas;
-        const aeroDrag = Math.min(0.015, localGas * 0.35) * dt;
-        d.vx += (gVx - d.vx) * aeroDrag;
-        d.vy += (gVy - d.vy) * aeroDrag;
-      }
+    for (let j = 0; j < gas.length; j += 2) {
+      const g = gas[j];
+      const dx = g.x - d.x;
+      const dy = g.y - d.y;
+      const distSq = dx * dx + dy * dy + gasSoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * (g.mass * 2) * invDist * invDist * invDist;
+      ax += dx * f;
+      ay += dy * f;
     }
 
     let accreted = false;
     for (let b of bodies) {
-      const dist = Math.hypot(b.x - d.x, b.y - d.y);
+      const dx = b.x - d.x;
+      const dy = b.y - d.y;
+      const dSq = dx * dx + dy * dy;
       const captureR = Math.max(2.6, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.05);
-      if (dist < captureR) {
+      if (dSq < captureR * captureR) {
         b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
         b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
         b.mass += d.mass;
@@ -463,22 +464,35 @@ function stepPhysics(dt = 1.0) {
         accreted = true;
         break;
       }
+      const distSq = dSq + bodySoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * b.mass * invDist * invDist * invDist;
+      ax += dx * f;
+      ay += dy * f;
     }
 
     if (!accreted) {
+      const gx = Math.floor((d.x - originX) / CELL_SIZE);
+      const gy = Math.floor((d.y - originY) / CELL_SIZE);
+      if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
+        cellDustCount[gy * GRID_SIZE + gx]++;
+      }
+      const aeroDrag = Math.pow(0.99995, dt);
+      d.vx = com.vx + (d.vx + ax * dt - com.vx) * aeroDrag;
+      d.vy = com.vy + (d.vy + ay * dt - com.vy) * aeroDrag;
       d.x += d.vx * dt;
       d.y += d.vy * dt;
     }
   }
 
-  // Nucleate a new rocky planet only in high-pileup traps (>= 35 grains) at least 4 AU from existing bodies
+  // Nucleate a rocky planet when >= 25 dust grains concentrate in a cell at least 4 AU from existing bodies
   if (bodies.length < 10) {
     for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-      if (cellDustCount[idx] >= 35) {
+      if (cellDustCount[idx] >= 25) {
         const gy = Math.floor(idx / GRID_SIZE);
         const gx = idx % GRID_SIZE;
-        const cX = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
-        const cY = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+        const cX = originX + (gx + 0.5) * CELL_SIZE;
+        const cY = originY + (gy + 0.5) * CELL_SIZE;
 
         let tooClose = false;
         for (let b of bodies) {
@@ -492,8 +506,8 @@ function stepPhysics(dt = 1.0) {
         let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
         for (let i = dust.length - 1; i >= 0; i--) {
           const d = dust[i];
-          if (Math.floor((d.x - gridOrigin.x) / CELL_SIZE) === gx &&
-              Math.floor((d.y - gridOrigin.y) / CELL_SIZE) === gy) {
+          if (Math.floor((d.x - originX) / CELL_SIZE) === gx &&
+              Math.floor((d.y - originY) / CELL_SIZE) === gy) {
             sumX += d.x * d.mass;
             sumY += d.y * d.mass;
             sumVx += d.vx * d.mass;
@@ -508,6 +522,8 @@ function stepPhysics(dt = 1.0) {
             y: sumY / totalM,
             vx: sumVx / totalM,
             vy: sumVy / totalM,
+            ax: 0,
+            ay: 0,
             mass: totalM
           });
         }
@@ -515,40 +531,8 @@ function stepPhysics(dt = 1.0) {
       }
     }
   }
-
-  // 4. Update Formed Bodies + Mergers
-  for (let i = 0; i < bodies.length; i++) {
-    const a = bodies[i];
-    const { ax, ay } = getAccelAt(a.x, a.y, i);
-    a.vx += ax * dt;
-    a.vy += ay * dt;
-  }
-
-  for (let i = 0; i < bodies.length; i++) {
-    for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i], b = bodies[j];
-      const dist = Math.hypot(b.x - a.x, b.y - a.y);
-      const rA = Math.max(2.0, Math.sqrt(a.mass / EARTH_MASS_IN_SOLAR) * 0.035);
-      const rB = Math.max(2.0, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.035);
-      if (dist < rA + rB) {
-        const totalM = a.mass + b.mass;
-        a.x = (a.x * a.mass + b.x * b.mass) / totalM;
-        a.y = (a.y * a.mass + b.y * b.mass) / totalM;
-        a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
-        a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
-        a.mass = totalM;
-        if (selectedBody === b) selectedBody = a;
-        bodies.splice(j, 1);
-        j--;
-      }
-    }
-  }
-
-  for (let b of bodies) {
-    b.x += b.vx * dt;
-    b.y += b.vy * dt;
-  }
 }
+
 function render() {
   const com = getSystemCOM();
   cam.x = com.x;
@@ -563,7 +547,6 @@ function render() {
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
-  // 1. Render Smooth Continuous SPH Gas Cloud via additive radial glow sprites
   let totalGasSolar = 0;
   ctx.globalCompositeOperation = 'lighter';
   const blobRadius = 2.6 * PX_PER_AU;
@@ -574,7 +557,6 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
-  // 2. Draw 1 AU and 10 AU Reference Rings
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
@@ -591,14 +573,12 @@ function render() {
   ctx.fillText('1 AU', com.x + 1 * PX_PER_AU + 3 / cam.zoom, com.y);
   ctx.fillText('10 AU', com.x + 10 * PX_PER_AU + 3 / cam.zoom, com.y);
 
-  // 3. Draw 1-Earth-Mass Rocky Dust Grains
   ctx.fillStyle = 'rgba(167, 243, 208, 0.55)';
   const dSize = Math.max(1.0, 1.4 / Math.sqrt(cam.zoom));
   for (let i = 0; i < dust.length; i++) {
     ctx.fillRect(dust[i].x, dust[i].y, dSize, dSize);
   }
 
-  // 4. Draw Stars, Gas Giants, and Rocky Planets
   let starCount = 0, giantCount = 0, rockyCount = 0;
   for (let b of bodies) {
     const isStar = b.mass >= STAR_MASS_THRESHOLD;
@@ -635,7 +615,6 @@ function render() {
     }
   }
 
-  // 5. Pink Center of Mass Anchor
   ctx.beginPath();
   ctx.arc(com.x, com.y, 3.8 / cam.zoom, 0, Math.PI * 2);
   ctx.fillStyle = '#f472b6';
