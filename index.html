@@ -166,21 +166,23 @@ function getSystemCOM() {
   return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass, totalMass };
 }
 
-// Radial-shell + central-star dominant gravity so the disk remains stable in concentric layers
+// Smooth, C1-continuous radial disk gravity + exact N-body star/planet gravity (zero zigzag kicks!)
 function computeAllAccelerations(com, pressureCoeff) {
   for (let g of gas) { g.ax = 0; g.ay = 0; }
   for (let b of bodies) { b.ax = 0; b.ay = 0; }
   for (let d of dust) { d.ax = 0; d.ay = 0; }
 
-  // 1. Build smooth concentric radial mass profile M(<r) of the gas disk around COM
-  // This prevents artificial azimuthal gas clumping while preserving exact radial gravity!
-  const NUM_BINS = 80;
-  const binWidth = PX_PER_AU; // 1 AU per radial shell
+  // 1. Build smooth linearly-interpolated radial mass profile M(<r) of the gas disk
+  const NUM_BINS = 90;
+  const binWidth = PX_PER_AU;
   const shellMass = new Float64Array(NUM_BINS);
   for (let i = 0; i < gas.length; i++) {
     const r = Math.hypot(gas[i].x - com.x, gas[i].y - com.y);
-    const bin = Math.min(NUM_BINS - 1, Math.floor(r / binWidth));
-    shellMass[bin] += gas[i].mass;
+    const fBin = r / binWidth;
+    const b0 = Math.min(NUM_BINS - 2, Math.floor(fBin));
+    const frac = fBin - b0;
+    shellMass[b0] += gas[i].mass * (1 - frac);
+    shellMass[b0 + 1] += gas[i].mass * frac;
   }
 
   const enclosedMass = new Float64Array(NUM_BINS);
@@ -190,20 +192,26 @@ function computeAllAccelerations(com, pressureCoeff) {
     running += shellMass[b];
   }
 
+  function sampleEnclosedGasMass(r) {
+    const fBin = r / binWidth;
+    if (fBin >= NUM_BINS - 1) return running;
+    const b0 = Math.floor(fBin);
+    const frac = fBin - b0;
+    return enclosedMass[b0] * (1 - frac) + enclosedMass[b0 + 1] * frac;
+  }
+
   const softSq = Math.pow(1.2 * PX_PER_AU, 2);
   const pressSoft = pressureCoeff * 0.00018;
 
-  // 2. Gas acceleration: smooth radial gravity M(<r) + radial pressure support (keeps disk stable!)
+  // 2. Smooth radial gas disk gravity on Gas Blobs
   for (let i = 0; i < gas.length; i++) {
     const g = gas[i];
     const dx = g.x - com.x;
     const dy = g.y - com.y;
     const r = Math.hypot(dx, dy);
     if (r > 0.5) {
-      const bin = Math.min(NUM_BINS - 1, Math.floor(r / binWidth));
-      const mEnc = enclosedMass[bin];
+      const mEnc = sampleEnclosedGasMass(r);
       const aGrav = (G * mEnc) / (r * r + softSq);
-      // Outward thermal pressure gradient balances inner collapse slowly
       const aPress = pressSoft / (r + PX_PER_AU);
       const aNet = aGrav - aPress;
       g.ax -= (dx / r) * aNet;
@@ -211,23 +219,36 @@ function computeAllAccelerations(com, pressureCoeff) {
     }
   }
 
-  // 3. Dust acceleration from smooth radial gas disk
+  // 3. Smooth radial gas disk gravity on Rocky Dust
   for (let i = 0; i < dust.length; i++) {
     const d = dust[i];
     const dx = d.x - com.x;
     const dy = d.y - com.y;
     const r = Math.hypot(dx, dy);
     if (r > 0.5) {
-      const bin = Math.min(NUM_BINS - 1, Math.floor(r / binWidth));
-      const mEnc = enclosedMass[bin];
+      const mEnc = sampleEnclosedGasMass(r);
       const aGrav = (G * mEnc) / (r * r + softSq);
       d.ax -= (dx / r) * aGrav;
       d.ay -= (dy / r) * aGrav;
     }
   }
 
-  // 4. Exact Newton's 3rd Law gravity from Formed Stars & Planets onto Gas, Dust, and Other Bodies
-  const bodySoftSq = Math.pow(0.6 * PX_PER_AU, 2);
+  // 4. Smooth radial gas disk gravity on Planets & Stars (no lumpy 660-Earth-mass blob kicks!)
+  for (let j = 0; j < bodies.length; j++) {
+    const b = bodies[j];
+    const dx = b.x - com.x;
+    const dy = b.y - com.y;
+    const r = Math.hypot(dx, dy);
+    if (r > 0.5) {
+      const mEnc = sampleEnclosedGasMass(r);
+      const aGrav = (G * mEnc) / (r * r + softSq);
+      b.ax -= (dx / r) * aGrav;
+      b.ay -= (dy / r) * aGrav;
+    }
+  }
+
+  // 5. Exact Keplerian Gravity from Formed Stars & Planets onto Gas, Dust, and Other Bodies
+  const bodySoftSq = Math.pow(0.4 * PX_PER_AU, 2);
 
   for (let j = 0; j < bodies.length; j++) {
     const b = bodies[j];
@@ -238,13 +259,9 @@ function computeAllAccelerations(com, pressureCoeff) {
       const dy = b.y - g.y;
       const distSq = dx * dx + dy * dy + bodySoftSq;
       const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * invDist * invDist * invDist;
-      const fx = dx * f;
-      const fy = dy * f;
-      g.ax += fx * b.mass;
-      g.ay += fy * b.mass;
-      b.ax -= fx * g.mass;
-      b.ay -= fy * g.mass;
+      const f = G * b.mass * invDist * invDist * invDist;
+      g.ax += dx * f;
+      g.ay += dy * f;
     }
 
     for (let i = 0; i < dust.length; i++) {
@@ -253,16 +270,13 @@ function computeAllAccelerations(com, pressureCoeff) {
       const dy = b.y - d.y;
       const distSq = dx * dx + dy * dy + bodySoftSq;
       const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * invDist * invDist * invDist;
-      const fx = dx * f;
-      const fy = dy * f;
-      d.ax += fx * b.mass;
-      d.ay += fy * b.mass;
-      b.ax -= fx * d.mass;
-      b.ay -= fy * d.mass;
+      const f = G * b.mass * invDist * invDist * invDist;
+      d.ax += fx_safe = dx * f;
+      d.ay += dy * f;
     }
   }
 
+  // Exact mutual N-body gravity between Stars and Planets (Newton's 3rd Law exact!)
   for (let i = 0; i < bodies.length; i++) {
     const a = bodies[i];
     for (let j = i + 1; j < bodies.length; j++) {
@@ -299,9 +313,8 @@ function initSimulation() {
   const blobMass = gasTotalSolar / GAS_BLOBS;
   const spin = parseFloat(document.getElementById('spin').value);
   const pressureCoeff = parseFloat(document.getElementById('pressure').value);
-  const maxR = 55 * PX_PER_AU; // 55 AU protoplanetary disk
+  const maxR = 55 * PX_PER_AU;
 
-  // Centrally concentrated core + outer disk (forms 1 central star at the COM!)
   for (let i = 0; i < GAS_BLOBS; i++) {
     const r = Math.pow(Math.random(), 1.45) * maxR;
     const angle = Math.random() * Math.PI * 2;
@@ -313,7 +326,6 @@ function initSimulation() {
     });
   }
 
-  // Rocky/icy dust distributed in concentric layers from 2.5 AU to 50 AU
   for (let i = 0; i < DUST_COUNT; i++) {
     const r = (0.045 + Math.pow(Math.random(), 0.85) * 0.88) * maxR;
     const angle = Math.random() * Math.PI * 2;
@@ -332,7 +344,6 @@ function initSimulation() {
   com = { x: cx, y: cy, vx: 0, vy: 0, totalMass: totalSolarMass };
   computeAllAccelerations(com, pressureCoeff);
 
-  // Set exact circular orbital velocity v = spin * sqrt(r * a_inward) so every layer orbits cleanly
   for (let g of gas) {
     const dx = g.x - cx, dy = g.y - cy, r = Math.hypot(dx, dy);
     const aInward = r > 1 ? Math.max(0, -(g.ax * dx + g.ay * dy) / r) : 0;
