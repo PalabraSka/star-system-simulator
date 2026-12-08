@@ -75,7 +75,8 @@ let bodies = [];
 let cam = { x: W / 2, y: H / 2, zoom: 1.0, targetZoom: 1.0 };
 let isPaused = false;
 
-const densityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
+const gasDensityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
+const totalDensityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
 const potGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
 
 canvas.addEventListener('wheel', (e) => {
@@ -106,32 +107,44 @@ function getSystemCOM() {
   return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass };
 }
 
+function depositMassCIC(grid, x, y, mass, offsetX, offsetY, cellSize) {
+  const fx = (x - offsetX) / cellSize - 0.5;
+  const fy = (y - offsetY) / cellSize - 0.5;
+  const gx = Math.floor(fx);
+  const gy = Math.floor(fy);
+  if (gx >= 0 && gx < GRID_SIZE - 1 && gy >= 0 && gy < GRID_SIZE - 1) {
+    const tx = fx - gx;
+    const ty = fy - gy;
+    const idx = gy * GRID_SIZE + gx;
+    grid[idx] += mass * (1 - tx) * (1 - ty);
+    grid[idx + 1] += mass * tx * (1 - ty);
+    grid[idx + GRID_SIZE] += mass * (1 - tx) * ty;
+    grid[idx + GRID_SIZE + 1] += mass * tx * ty;
+  }
+}
+
 function solveGrid(com, iterations) {
   const gridSpan = Math.max(W, H) * 2.0;
   const cellSize = gridSpan / GRID_SIZE;
   const offsetX = com.x - gridSpan / 2;
   const offsetY = com.y - gridSpan / 2;
 
-  densityGrid.fill(0);
-  // Cloud-in-Cell (bilinear) mass deposit for smooth, noise-free density
+  gasDensityGrid.fill(0);
+  totalDensityGrid.fill(0);
+
+  // Deposit gas mass (used for thermal pressure & Jeans collapse check)
   for (let i = 0; i < gas.length; i++) {
     const p = gas[i];
-    const fx = (p.x - offsetX) / cellSize - 0.5;
-    const fy = (p.y - offsetY) / cellSize - 0.5;
-    const gx = Math.floor(fx);
-    const gy = Math.floor(fy);
-    if (gx >= 0 && gx < GRID_SIZE - 1 && gy >= 0 && gy < GRID_SIZE - 1) {
-      const tx = fx - gx;
-      const ty = fy - gy;
-      const idx = gy * GRID_SIZE + gx;
-      densityGrid[idx] += p.mass * (1 - tx) * (1 - ty);
-      densityGrid[idx + 1] += p.mass * tx * (1 - ty);
-      densityGrid[idx + GRID_SIZE] += p.mass * (1 - tx) * ty;
-      densityGrid[idx + GRID_SIZE + 1] += p.mass * tx * ty;
-    }
+    depositMassCIC(gasDensityGrid, p.x, p.y, p.mass, offsetX, offsetY, cellSize);
   }
 
-  // Exact 2D Poisson coupling: 2 * pi * G * mass_per_cell
+  // Total mass grid = gas + bodies (ensures zero jump in gravity when gas condenses!)
+  totalDensityGrid.set(gasDensityGrid);
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    depositMassCIC(totalDensityGrid, b.x, b.y, b.mass, offsetX, offsetY, cellSize);
+  }
+
   const sourceScale = 2.0 * Math.PI * G;
   for (let iter = 0; iter < iterations; iter++) {
     for (let y = 1; y < GRID_SIZE - 1; y++) {
@@ -140,7 +153,7 @@ function solveGrid(com, iterations) {
         potGrid[idx] = 0.25 * (
           potGrid[idx - 1] + potGrid[idx + 1] +
           potGrid[idx - GRID_SIZE] + potGrid[idx + GRID_SIZE] -
-          densityGrid[idx] * sourceScale
+          totalDensityGrid[idx] * sourceScale
         );
       }
     }
@@ -163,7 +176,6 @@ function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff) {
   const ty = fy - gy;
   const invCell = 0.5 / cellSize;
 
-  // Bilinearly interpolated gravitational acceleration (-grad Phi)
   const i00 = gy * GRID_SIZE + gx;
   const i10 = i00 + 1;
   const i01 = i00 + GRID_SIZE;
@@ -182,10 +194,13 @@ function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff) {
   const gravX = (gx00 * (1 - tx) + gx10 * tx) * (1 - ty) + (gx01 * (1 - tx) + gx11 * tx) * ty;
   const gravY = (gy00 * (1 - tx) + gy10 * tx) * (1 - ty) + (gy01 * (1 - tx) + gy11 * tx) * ty;
 
-  // Outward thermal pressure (-grad Density)
-  const pressScale = pressureCoeff * 0.015;
-  const pressX = -(densityGrid[i00 + 1] - densityGrid[i00 - 1]) * pressScale;
-  const pressY = -(densityGrid[i00 + GRID_SIZE] - densityGrid[i00 - GRID_SIZE]) * pressScale;
+  // Thermal pressure only acts on gas (pressureCoeff = 0 for solid bodies)
+  let pressX = 0, pressY = 0;
+  if (pressureCoeff > 0) {
+    const pressScale = pressureCoeff * 0.015;
+    pressX = -(gasDensityGrid[i00 + 1] - gasDensityGrid[i00 - 1]) * pressScale;
+    pressY = -(gasDensityGrid[i00 + GRID_SIZE] - gasDensityGrid[i00 - GRID_SIZE]) * pressScale;
+  }
 
   return { ax: gravX + pressX, ay: gravY + pressY };
 }
@@ -223,7 +238,6 @@ function initSimulation() {
   com = { x: cx, y: cy, vx: 0, vy: 0 };
   const { cellSize, offsetX, offsetY } = solveGrid(com, 250);
 
-  // Set exact circular orbital speed matched to the interpolated gravity field
   for (let p of gas) {
     const dx = p.x - cx;
     const dy = p.y - cy;
@@ -254,11 +268,12 @@ function stepPhysics(dt = 1.0) {
 
   const { cellSize, offsetX, offsetY } = solveGrid(com, 45);
 
+  // Sink Formation (Jeans Collapse from gasDensityGrid)
   if (collapseThreshold < Infinity) {
     for (let y = 2; y < GRID_SIZE - 2; y++) {
       for (let x = 2; x < GRID_SIZE - 2; x++) {
         const idx = y * GRID_SIZE + x;
-        if (densityGrid[idx] > collapseThreshold) {
+        if (gasDensityGrid[idx] > collapseThreshold) {
           let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
           for (let i = gas.length - 1; i >= 0; i--) {
             const p = gas[i];
@@ -287,9 +302,9 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Very gentle radiative cooling so the disk spins many revolutions while slowly collapsing
   const drag = Math.pow(0.99975, dt);
 
+  // Update Gas Particles (Unified Grid Gravity + Thermal Pressure + Sub-grid Body Accretion)
   for (let i = gas.length - 1; i >= 0; i--) {
     const p = gas[i];
     const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, pressureCoeff);
@@ -315,9 +330,13 @@ function stepPhysics(dt = 1.0) {
         break;
       }
 
-      const f = (G * b.mass) / distSq;
-      p.vx += (dx / dist) * f * dt;
-      p.vy += (dy / dist) * f * dt;
+      // Short-range sub-grid focus pull only within ~1.5 grid cells so long-range isn't double-counted
+      if (dist < cellSize * 1.5) {
+        const taper = 1 - dist / (cellSize * 1.5);
+        const f = (G * b.mass * taper * 0.5) / distSq;
+        p.vx += (dx / dist) * f * dt;
+        p.vy += (dy / dist) * f * dt;
+      }
     }
 
     if (!accreted) {
@@ -328,9 +347,15 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
+  // Update Stars & Planets (Sample the SAME unified grid gravity + short-range N-body mergers)
   for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i];
+    const { ax, ay } = sampleAccel(a.x, a.y, offsetX, offsetY, cellSize, 0);
+    a.vx += ax * dt;
+    a.vy += ay * dt;
+
     for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i], b = bodies[j];
+      const b = bodies[j];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const distSq = dx * dx + dy * dy + 25;
@@ -349,13 +374,17 @@ function stepPhysics(dt = 1.0) {
         continue;
       }
 
-      const f = (G * a.mass * b.mass) / distSq;
-      const fx = (dx / dist) * f * dt;
-      const fy = (dy / dist) * f * dt;
-      a.vx += fx / a.mass;
-      a.vy += fy / a.mass;
-      b.vx -= fx / b.mass;
-      b.vy -= fy / b.mass;
+      // Short-range N-body correction inside 2 grid cells where grid gravity softens
+      if (dist < cellSize * 2.0) {
+        const taper = 1 - dist / (cellSize * 2.0);
+        const f = (G * a.mass * b.mass * taper * 0.6) / distSq;
+        const fx = (dx / dist) * f * dt;
+        const fy = (dy / dist) * f * dt;
+        a.vx += fx / a.mass;
+        a.vy += fy / a.mass;
+        b.vx -= fx / b.mass;
+        b.vy -= fy / b.mass;
+      }
     }
   }
 
@@ -429,7 +458,6 @@ function loop() {
   if (!isPaused) {
     const simSpeed = parseFloat(document.getElementById('speed').value);
     if (simSpeed > 0) {
-      // Finer base sub-steps (dt <= 0.4) keep circular orbits rock-solid
       const baseSteps = Math.max(2, Math.ceil(simSpeed * 2.5));
       const dt = simSpeed / baseSteps;
       for (let s = 0; s < baseSteps; s++) {
