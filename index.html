@@ -89,13 +89,15 @@ function stepPhysics() {
   const pressureCoeff = parseFloat(document.getElementById('pressure').value) * 1.5;
   const cellW = W / GRID_SIZE;
   const cellH = H / GRID_SIZE;
+  const offsetX = cam.x - W / 2;
+  const offsetY = cam.y - H / 2;
 
-  // 1. Clear & Deposit Gas Mass onto Grid
+  // 1. Clear & Deposit Gas Mass onto Grid (centered on camera)
   densityGrid.fill(0);
   for (let i = 0; i < gas.length; i++) {
     const p = gas[i];
-    const gx = Math.floor(p.x / cellW);
-    const gy = Math.floor(p.y / cellH);
+    const gx = Math.floor((p.x - offsetX) / cellW);
+    const gy = Math.floor((p.y - offsetY) / cellH);
     if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
       densityGrid[gy * GRID_SIZE + gx] += p.mass;
     }
@@ -124,7 +126,9 @@ function stepPhysics() {
         let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
         for (let i = gas.length - 1; i >= 0; i--) {
           const p = gas[i];
-          if (Math.floor(p.x / cellW) === x && Math.floor(p.y / cellH) === y) {
+          const gx = Math.floor((p.x - offsetX) / cellW);
+          const gy = Math.floor((p.y - offsetY) / cellH);
+          if (gx === x && gy === y) {
             sumX += p.x * p.mass;
             sumY += p.y * p.mass;
             sumVx += p.vx * p.mass;
@@ -147,8 +151,8 @@ function stepPhysics() {
   // 4. Update Gas Particles (Grid Gravity - Grid Pressure + Body Gravity + Accretion)
   for (let i = gas.length - 1; i >= 0; i--) {
     const p = gas[i];
-    const gx = Math.floor(p.x / cellW);
-    const gy = Math.floor(p.y / cellH);
+    const gx = Math.floor((p.x - offsetX) / cellW);
+    const gy = Math.floor((p.y - offsetY) / cellH);
 
     if (gx > 0 && gx < GRID_SIZE - 1 && gy > 0 && gy < GRID_SIZE - 1) {
       const idx = gy * GRID_SIZE + gx;
@@ -302,13 +306,3 @@ function render() {
     ctx.shadowBlur = 0;
   }
 
-  // Restore camera transform for the next frame
-  ctx.restore();
-
-  document.getElementById('stats').textContent = 
-    `Gas: ${gas.length} | Stars: ${starCount} | Planets: ${planetCount}`;
-}
-
-function loop() {
-  stepPhysics();
-  render();
