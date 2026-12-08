@@ -33,14 +33,14 @@
     <label>Initial Mass (Gas Parcels): <span id="massVal">4000</span></label>
     <input id="initMass" type="range" min="1000" max="8000" step="500" value="4000">
 
-    <label>Initial Cloud Spin: <span id="spinVal">0.75</span></label>
-    <input id="spin" type="range" min="0" max="1.3" step="0.05" value="0.75">
+    <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.96</span></label>
+    <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.96">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.35</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.35">
+    <label>Gas Pressure (Heat): <span id="pressVal">0.25</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.25">
 
-    <label>Collapse Threshold: <span id="threshVal">55</span></label>
-    <input id="threshold" type="range" min="15" max="500" step="5" value="55">
+    <label>Collapse Threshold: <span id="threshVal">65</span></label>
+    <input id="threshold" type="range" min="15" max="500" step="5" value="65">
 
     <label>Simulation Speed: <span id="speedVal">1.00x</span></label>
     <input id="speed" type="range" min="0" max="5" step="0.25" value="1">
@@ -67,8 +67,8 @@ window.addEventListener('resize', () => {
 });
 
 const GRID_SIZE = 64;
-const G = 0.45;
-const STAR_MASS_THRESHOLD = 900; // Requires ~22% of a 4000-parcel nebula to ignite into a star
+const G = 0.35;
+const STAR_MASS_THRESHOLD = 900;
 
 let gas = [];
 let bodies = [];
@@ -107,21 +107,32 @@ function getSystemCOM() {
 }
 
 function solveGrid(com, iterations) {
-  const gridSpan = Math.max(W, H) * 1.8;
+  const gridSpan = Math.max(W, H) * 2.0;
   const cellSize = gridSpan / GRID_SIZE;
   const offsetX = com.x - gridSpan / 2;
   const offsetY = com.y - gridSpan / 2;
 
   densityGrid.fill(0);
+  // Cloud-in-Cell (bilinear) mass deposit for smooth, noise-free density
   for (let i = 0; i < gas.length; i++) {
     const p = gas[i];
-    const gx = Math.floor((p.x - offsetX) / cellSize);
-    const gy = Math.floor((p.y - offsetY) / cellSize);
-    if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
-      densityGrid[gy * GRID_SIZE + gx] += p.mass;
+    const fx = (p.x - offsetX) / cellSize - 0.5;
+    const fy = (p.y - offsetY) / cellSize - 0.5;
+    const gx = Math.floor(fx);
+    const gy = Math.floor(fy);
+    if (gx >= 0 && gx < GRID_SIZE - 1 && gy >= 0 && gy < GRID_SIZE - 1) {
+      const tx = fx - gx;
+      const ty = fy - gy;
+      const idx = gy * GRID_SIZE + gx;
+      densityGrid[idx] += p.mass * (1 - tx) * (1 - ty);
+      densityGrid[idx + 1] += p.mass * tx * (1 - ty);
+      densityGrid[idx + GRID_SIZE] += p.mass * (1 - tx) * ty;
+      densityGrid[idx + GRID_SIZE + 1] += p.mass * tx * ty;
     }
   }
 
+  // Exact 2D Poisson coupling: 2 * pi * G * mass_per_cell
+  const sourceScale = 2.0 * Math.PI * G;
   for (let iter = 0; iter < iterations; iter++) {
     for (let y = 1; y < GRID_SIZE - 1; y++) {
       for (let x = 1; x < GRID_SIZE - 1; x++) {
@@ -129,13 +140,54 @@ function solveGrid(com, iterations) {
         potGrid[idx] = 0.25 * (
           potGrid[idx - 1] + potGrid[idx + 1] +
           potGrid[idx - GRID_SIZE] + potGrid[idx + GRID_SIZE] -
-          densityGrid[idx] * G * 28.0
+          densityGrid[idx] * sourceScale
         );
       }
     }
   }
 
   return { gridSpan, cellSize, offsetX, offsetY };
+}
+
+function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff) {
+  const fx = (px - offsetX) / cellSize - 0.5;
+  const fy = (py - offsetY) / cellSize - 0.5;
+  const gx = Math.floor(fx);
+  const gy = Math.floor(fy);
+
+  if (gx < 1 || gx >= GRID_SIZE - 2 || gy < 1 || gy >= GRID_SIZE - 2) {
+    return { ax: 0, ay: 0 };
+  }
+
+  const tx = fx - gx;
+  const ty = fy - gy;
+  const invCell = 0.5 / cellSize;
+
+  // Bilinearly interpolated gravitational acceleration (-grad Phi)
+  const i00 = gy * GRID_SIZE + gx;
+  const i10 = i00 + 1;
+  const i01 = i00 + GRID_SIZE;
+  const i11 = i01 + 1;
+
+  const gx00 = -(potGrid[i00 + 1] - potGrid[i00 - 1]) * invCell;
+  const gx10 = -(potGrid[i10 + 1] - potGrid[i10 - 1]) * invCell;
+  const gx01 = -(potGrid[i01 + 1] - potGrid[i01 - 1]) * invCell;
+  const gx11 = -(potGrid[i11 + 1] - potGrid[i11 - 1]) * invCell;
+
+  const gy00 = -(potGrid[i00 + GRID_SIZE] - potGrid[i00 - GRID_SIZE]) * invCell;
+  const gy10 = -(potGrid[i10 + GRID_SIZE] - potGrid[i10 - GRID_SIZE]) * invCell;
+  const gy01 = -(potGrid[i01 + GRID_SIZE] - potGrid[i01 - GRID_SIZE]) * invCell;
+  const gy11 = -(potGrid[i11 + GRID_SIZE] - potGrid[i11 - GRID_SIZE]) * invCell;
+
+  const gravX = (gx00 * (1 - tx) + gx10 * tx) * (1 - ty) + (gx01 * (1 - tx) + gx11 * tx) * ty;
+  const gravY = (gy00 * (1 - tx) + gy10 * tx) * (1 - ty) + (gy01 * (1 - tx) + gy11 * tx) * ty;
+
+  // Outward thermal pressure (-grad Density)
+  const pressScale = pressureCoeff * 0.015;
+  const pressX = -(densityGrid[i00 + 1] - densityGrid[i00 - 1]) * pressScale;
+  const pressY = -(densityGrid[i00 + GRID_SIZE] - densityGrid[i00 - GRID_SIZE]) * pressScale;
+
+  return { ax: gravX + pressX, ay: gravY + pressY };
 }
 
 function initSimulation() {
@@ -150,9 +202,8 @@ function initSimulation() {
   const cx = W / 2, cy = H / 2;
   const maxR = Math.min(W, H) * 0.30;
 
-  // 1. Spawn disk positions first
   for (let i = 0; i < gasCount; i++) {
-    const r = (0.08 + Math.pow(Math.random(), 0.7) * 0.92) * maxR;
+    const r = (0.06 + Math.pow(Math.random(), 0.72) * 0.94) * maxR;
     const angle = Math.random() * Math.PI * 2;
     gas.push({
       x: cx + Math.cos(angle) * r,
@@ -163,42 +214,30 @@ function initSimulation() {
     });
   }
 
-  // Center positions at (cx, cy)
   let com = getSystemCOM();
   for (let p of gas) {
     p.x -= (com.x - cx);
     p.y -= (com.y - cy);
   }
 
-  // 2. Pre-converge gravitational potential on frame 0 so gravity is 100% active immediately
   com = { x: cx, y: cy, vx: 0, vy: 0 };
-  const { cellSize, offsetX, offsetY } = solveGrid(com, 220);
+  const { cellSize, offsetX, offsetY } = solveGrid(com, 250);
 
-  // 3. Assign exact circular orbital velocity v = spin * sqrt(r * |g_inward|) at each particle's position
+  // Set exact circular orbital speed matched to the interpolated gravity field
   for (let p of gas) {
     const dx = p.x - cx;
     const dy = p.y - cy;
     const r = Math.hypot(dx, dy);
-    const gx = Math.floor((p.x - offsetX) / cellSize);
-    const gy = Math.floor((p.y - offsetY) / cellSize);
-
-    let gInward = 0;
-    if (gx > 0 && gx < GRID_SIZE - 1 && gy > 0 && gy < GRID_SIZE - 1 && r > 1) {
-      const idx = gy * GRID_SIZE + gx;
-      const gFx = -(potGrid[idx + 1] - potGrid[idx - 1]) * 0.08;
-      const gFy = -(potGrid[idx + GRID_SIZE] - potGrid[idx - GRID_SIZE]) * 0.08;
-      // Project gravity onto radial inward vector (-dx/r, -dy/r)
-      gInward = Math.max(0, -(gFx * dx + gFy * dy) / r);
-    }
+    const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, 0);
+    const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
 
     const vCirc = Math.sqrt(r * gInward) * spin;
     const tx = r > 0 ? -dy / r : 0;
     const ty = r > 0 ? dx / r : 0;
-    p.vx = tx * vCirc + (Math.random() - 0.5) * 0.08;
-    p.vy = ty * vCirc + (Math.random() - 0.5) * 0.08;
+    p.vx = tx * vCirc + (Math.random() - 0.5) * 0.04;
+    p.vy = ty * vCirc + (Math.random() - 0.5) * 0.04;
   }
 
-  // Zero out any net momentum
   com = getSystemCOM();
   for (let p of gas) {
     p.vx -= com.vx;
@@ -208,14 +247,13 @@ function initSimulation() {
 function stepPhysics(dt = 1.0) {
   if (dt <= 0) return;
 
-  const pressureCoeff = parseFloat(document.getElementById('pressure').value) * 0.65;
+  const pressureCoeff = parseFloat(document.getElementById('pressure').value);
   const threshRaw = parseInt(document.getElementById('threshold').value, 10);
   const collapseThreshold = threshRaw >= 500 ? Infinity : threshRaw;
   const com = getSystemCOM();
 
-  const { cellSize, offsetX, offsetY } = solveGrid(com, 55);
+  const { cellSize, offsetX, offsetY } = solveGrid(com, 45);
 
-  // Sink Formation (Jeans Collapse)
   if (collapseThreshold < Infinity) {
     for (let y = 2; y < GRID_SIZE - 2; y++) {
       for (let x = 2; x < GRID_SIZE - 2; x++) {
@@ -249,30 +287,22 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  const drag = Math.pow(0.9985, dt);
+  // Very gentle radiative cooling so the disk spins many revolutions while slowly collapsing
+  const drag = Math.pow(0.99975, dt);
 
   for (let i = gas.length - 1; i >= 0; i--) {
     const p = gas[i];
-    const gx = Math.floor((p.x - offsetX) / cellSize);
-    const gy = Math.floor((p.y - offsetY) / cellSize);
+    const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, pressureCoeff);
 
-    if (gx > 0 && gx < GRID_SIZE - 1 && gy > 0 && gy < GRID_SIZE - 1) {
-      const idx = gy * GRID_SIZE + gx;
-      const gFx = -(potGrid[idx + 1] - potGrid[idx - 1]) * 0.08;
-      const gFy = -(potGrid[idx + GRID_SIZE] - potGrid[idx - GRID_SIZE]) * 0.08;
-      const pFx = -(densityGrid[idx + 1] - densityGrid[idx - 1]) * pressureCoeff * 0.012;
-      const pFy = -(densityGrid[idx + GRID_SIZE] - densityGrid[idx - GRID_SIZE]) * pressureCoeff * 0.012;
-
-      p.vx += (gFx + pFx) * dt;
-      p.vy += (gFy + pFy) * dt;
-    }
+    p.vx += ax * dt;
+    p.vy += ay * dt;
 
     let accreted = false;
     for (let j = 0; j < bodies.length; j++) {
       const b = bodies[j];
       const dx = b.x - p.x;
       const dy = b.y - p.y;
-      const distSq = dx * dx + dy * dy + 25;
+      const distSq = dx * dx + dy * dy + 36;
       const dist = Math.sqrt(distSq);
       const captureR = Math.max(4, Math.sqrt(b.mass) * 0.35);
 
@@ -298,13 +328,12 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Exact N-Body Gravity & Mergers Between Stars and Planets
   for (let i = 0; i < bodies.length; i++) {
     for (let j = i + 1; j < bodies.length; j++) {
       const a = bodies[i], b = bodies[j];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
-      const distSq = dx * dx + dy * dy + 16;
+      const distSq = dx * dx + dy * dy + 25;
       const dist = Math.sqrt(distSq);
       const minR = (Math.sqrt(a.mass) + Math.sqrt(b.mass)) * 0.30;
 
@@ -400,9 +429,10 @@ function loop() {
   if (!isPaused) {
     const simSpeed = parseFloat(document.getElementById('speed').value);
     if (simSpeed > 0) {
-      const steps = Math.ceil(simSpeed);
-      const dt = simSpeed / steps;
-      for (let s = 0; s < steps; s++) {
+      // Finer base sub-steps (dt <= 0.4) keep circular orbits rock-solid
+      const baseSteps = Math.max(2, Math.ceil(simSpeed * 2.5));
+      const dt = simSpeed / baseSteps;
+      for (let s = 0; s < baseSteps; s++) {
         stepPhysics(dt);
       }
     }
