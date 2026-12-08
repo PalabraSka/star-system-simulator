@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Solar System Formation (Concentric Disk Accretion)</title>
+  <title>2D Solar System Formation (Hill Spheres, Spin & Spectral Stars)</title>
   <style>
     body { margin: 0; background: #060811; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; cursor: crosshair; }
     #ui {
       position: absolute; top: 15px; left: 15px; background: rgba(13, 18, 32, 0.90);
-      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 280px;
+      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 285px;
     }
     h3 { margin: 0 0 8px 0; font-size: 15px; color: #7dd3fc; }
     label { display: block; font-size: 12px; margin-top: 8px; }
@@ -23,12 +23,12 @@
     button.secondary:hover { background: #475569; }
     .stats { font-size: 12px; margin-top: 8px; color: #94a3b8; line-height: 1.5; }
     .time-stat { font-size: 13px; margin-top: 8px; color: #38bdf8; font-weight: 600; }
-    .legend { font-size: 11px; margin-top: 6px; color: #cbd5e1; display: flex; flex-wrap: wrap; gap: 8px; }
+    .legend { font-size: 11px; margin-top: 6px; color: #cbd5e1; display: flex; flex-wrap: wrap; gap: 7px; }
     .legend span { display: inline-flex; align-items: center; gap: 4px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
     #inspector {
-      margin-top: 10px; padding: 8px; background: rgba(30, 41, 59, 0.75);
-      border-radius: 5px; border: 1px solid #334155; font-size: 11px; color: #e2e8f0; display: none;
+      margin-top: 10px; padding: 8px; background: rgba(30, 41, 59, 0.85);
+      border-radius: 5px; border: 1px solid #38bdf8; font-size: 11px; color: #e2e8f0; display: none; line-height: 1.45;
     }
   </style>
 </head>
@@ -60,7 +60,9 @@
     <div class="stats" id="bodyStats">Stars: 0 | Gas Giants: 0 | Rocky: 0</div>
     <div class="legend">
       <span><i class="dot" style="background:#f472b6"></i>COM</span>
-      <span><i class="dot" style="background:#fef08a"></i>Star</span>
+      <span><i class="dot" style="background:#f87171"></i>Red Dwarf</span>
+      <span><i class="dot" style="background:#fef08a"></i>Sun-like</span>
+      <span><i class="dot" style="background:#bae6fd"></i>Blue Giant</span>
       <span><i class="dot" style="background:#fb923c"></i>Gas Giant</span>
       <span><i class="dot" style="background:#34d399"></i>Rocky</span>
     </div>
@@ -79,8 +81,6 @@ window.addEventListener('resize', () => {
   H = canvas.height = window.innerHeight;
 });
 
-// 1 AU = 5 px (so 55 AU Kuiper-edge protoplanetary disk = 275 px radius)
-// 1 Earth Year = 120 base steps (1.0x speed = 5 Years/sec)
 const PX_PER_AU = 5.0;
 const STEPS_PER_YEAR = 120.0;
 const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
@@ -88,9 +88,10 @@ const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_
 
 const GAS_BLOBS = 480;
 const DUST_COUNT = 900;
-const STAR_MASS_THRESHOLD = 0.08;
+const BROWN_DWARF_THRESHOLD = 0.013; // ~13 Jupiter masses
+const STAR_MASS_THRESHOLD = 0.08;    // ~80 Jupiter masses (H fusion)
 const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
-const SNOW_LINE_AU = 12.0; // Beyond 12 AU, ice/gas accretion builds Gas Giants; inside 12 AU forms Rocky Planets
+const SNOW_LINE_AU = 12.0;
 
 const GRID_SIZE = 48;
 const GRID_SPAN = 160 * PX_PER_AU;
@@ -124,7 +125,7 @@ canvas.addEventListener('wheel', (e) => {
 canvas.addEventListener('click', (e) => {
   const worldX = (e.clientX - W / 2) / cam.zoom + cam.x;
   const worldY = (e.clientY - H / 2) / cam.zoom + cam.y;
-  let closest = null, bestDist = 20 / cam.zoom;
+  let closest = null, bestDist = 22 / cam.zoom;
   for (let b of bodies) {
     const d = Math.hypot(b.x - worldX, b.y - worldY);
     if (d < bestDist) {
@@ -134,6 +135,27 @@ canvas.addEventListener('click', (e) => {
   }
   selectedBody = closest;
 });
+
+// Spectral classification helper (Temperature, Color, Glow, Label)
+function getBodyClassification(massSolar) {
+  const earthM = massSolar / EARTH_MASS_IN_SOLAR;
+  if (massSolar >= 1.20) {
+    return { label: 'Blue-White Star (A/F)', tempK: Math.round(6500 + (massSolar - 1.2) * 4500), color: '#e0f2fe', glow: '#38bdf8', isStar: true };
+  }
+  if (massSolar >= 0.45) {
+    return { label: 'Yellow Sun-like Star (G/K)', tempK: Math.round(4200 + (massSolar - 0.45) * 2300), color: '#fef08a', glow: '#f59e0b', isStar: true };
+  }
+  if (massSolar >= STAR_MASS_THRESHOLD) {
+    return { label: 'Red Dwarf Star (M)', tempK: Math.round(2600 + (massSolar - 0.08) * 4300), color: '#fca5a5', glow: '#ef4444', isStar: true };
+  }
+  if (massSolar >= BROWN_DWARF_THRESHOLD) {
+    return { label: 'Brown Dwarf', tempK: Math.round(1100 + (massSolar - 0.013) * 18000), color: '#e879f9', glow: '#a21caf', isStar: false };
+  }
+  if (earthM >= 15) {
+    return { label: 'Gas Giant', tempK: 140, color: '#fb923c', glow: null, isStar: false };
+  }
+  return { label: 'Rocky Planet', tempK: 280, color: '#34d399', glow: null, isStar: false };
+}
 function getSystemCOM() {
   let totalMass = 0, x = 0, y = 0, vx = 0, vy = 0;
 
@@ -166,13 +188,11 @@ function getSystemCOM() {
   return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass, totalMass };
 }
 
-// Smooth, C1-continuous radial disk gravity + exact N-body star/planet gravity (zero zigzag kicks!)
 function computeAllAccelerations(com, pressureCoeff) {
   for (let g of gas) { g.ax = 0; g.ay = 0; }
   for (let b of bodies) { b.ax = 0; b.ay = 0; }
   for (let d of dust) { d.ax = 0; d.ay = 0; }
 
-  // 1. Build smooth linearly-interpolated radial mass profile M(<r) of the gas disk
   const NUM_BINS = 90;
   const binWidth = PX_PER_AU;
   const shellMass = new Float64Array(NUM_BINS);
@@ -203,7 +223,6 @@ function computeAllAccelerations(com, pressureCoeff) {
   const softSq = Math.pow(1.2 * PX_PER_AU, 2);
   const pressSoft = pressureCoeff * 0.00018;
 
-  // 2. Smooth radial gas disk gravity on Gas Blobs
   for (let i = 0; i < gas.length; i++) {
     const g = gas[i];
     const dx = g.x - com.x;
@@ -219,7 +238,6 @@ function computeAllAccelerations(com, pressureCoeff) {
     }
   }
 
-  // 3. Smooth radial gas disk gravity on Rocky Dust
   for (let i = 0; i < dust.length; i++) {
     const d = dust[i];
     const dx = d.x - com.x;
@@ -233,7 +251,6 @@ function computeAllAccelerations(com, pressureCoeff) {
     }
   }
 
-  // 4. Smooth radial gas disk gravity on Planets & Stars (no lumpy 660-Earth-mass blob kicks!)
   for (let j = 0; j < bodies.length; j++) {
     const b = bodies[j];
     const dx = b.x - com.x;
@@ -247,7 +264,6 @@ function computeAllAccelerations(com, pressureCoeff) {
     }
   }
 
-  // 5. Exact Keplerian Gravity from Formed Stars & Planets onto Gas, Dust, and Other Bodies
   const bodySoftSq = Math.pow(0.4 * PX_PER_AU, 2);
 
   for (let j = 0; j < bodies.length; j++) {
@@ -271,12 +287,11 @@ function computeAllAccelerations(com, pressureCoeff) {
       const distSq = dx * dx + dy * dy + bodySoftSq;
       const invDist = 1.0 / Math.sqrt(distSq);
       const f = G * b.mass * invDist * invDist * invDist;
-      d.ax += fx_safe = dx * f;
+      d.ax += dx * f;
       d.ay += dy * f;
     }
   }
 
-  // Exact mutual N-body gravity between Stars and Planets (Newton's 3rd Law exact!)
   for (let i = 0; i < bodies.length; i++) {
     const a = bodies[i];
     for (let j = i + 1; j < bodies.length; j++) {
@@ -294,6 +309,24 @@ function computeAllAccelerations(com, pressureCoeff) {
       b.ay -= fy * a.mass;
     }
   }
+}
+
+// Helper to absorb an object while conserving both linear momentum AND spin angular momentum (L = r x m*v)
+function absorbIntoBody(body, objX, objY, objVx, objVy, objMass) {
+  const rx = objX - body.x;
+  const ry = objY - body.y;
+  const rvx = objVx - body.vx;
+  const rvy = objVy - body.vy;
+  // Specific angular momentum contribution in 2D (z-component of r x v)
+  const dL = objMass * (rx * rvy - ry * rvx);
+
+  const totalM = body.mass + objMass;
+  body.x = (body.x * body.mass + objX * objMass) / totalM;
+  body.y = (body.y * body.mass + objY * objMass) / totalM;
+  body.vx = (body.vx * body.mass + objVx * objMass) / totalM;
+  body.vy = (body.vy * body.mass + objVy * objMass) / totalM;
+  body.mass = totalM;
+  body.spinL = (body.spinL || 0) + dL;
 }
 
 function initSimulation() {
@@ -401,7 +434,7 @@ function stepPhysics(dt = 1.0) {
   com = getSystemCOM();
   computeAllAccelerations(com, pressureCoeff);
 
-  // Symplectic Velocity-Verlet Step 2
+  // Symplectic Velocity-Verlet Step 2 + Spin Rotation Angle Update
   for (let g of gas) {
     g.vx += g.ax * halfDt;
     g.vy += g.ay * halfDt;
@@ -409,13 +442,17 @@ function stepPhysics(dt = 1.0) {
   for (let b of bodies) {
     b.vx += b.ax * halfDt;
     b.vy += b.ay * halfDt;
+
+    // Update visual rotation angle from conserved angular momentum L = I * omega
+    const momentOfInertia = Math.max(1e-7, b.mass * 0.4);
+    const omega = (b.spinL || 0) / momentOfInertia;
+    b.rotAngle = (b.rotAngle || 0) + omega * 0.08 * dt;
   }
   for (let d of dust) {
     d.vx += d.ax * halfDt;
     d.vy += d.ay * halfDt;
   }
 
-  // Record orbital trails periodically for formed stars & planets
   if (Math.random() < 0.25 * dt) {
     for (let b of bodies) {
       if (!b.trail) b.trail = [];
@@ -424,9 +461,7 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Smooth Gas Accretion:
-  // - Central star absorbs inner gas blobs
-  // - Outer Gas Giants (> 15 M_earth beyond Snow Line) smoothly SIP tiny 0.25 M_earth increments up to 350 M_earth (~1 Jupiter)
+  // Smooth Gas Accretion (conserving angular momentum spinL)
   const MAX_PLANET_MASS = 350 * EARTH_MASS_IN_SOLAR;
   for (let i = gas.length - 1; i >= 0; i--) {
     const g = gas[i];
@@ -437,9 +472,7 @@ function stepPhysics(dt = 1.0) {
       if (b.mass >= STAR_MASS_THRESHOLD) {
         const captureR = Math.max(2.5, Math.sqrt(b.mass) * 3.0);
         if (dist < captureR) {
-          b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
-          b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
-          b.mass += g.mass;
+          absorbIntoBody(b, g.x, g.y, g.vx, g.vy, g.mass);
           gas.splice(i, 1);
           break;
         }
@@ -447,9 +480,7 @@ function stepPhysics(dt = 1.0) {
         const sipR = 3.5 * PX_PER_AU;
         if (dist < sipR && g.mass > 1e-7) {
           const sipMass = Math.min(g.mass, 0.25 * EARTH_MASS_IN_SOLAR * dt, MAX_PLANET_MASS - b.mass);
-          b.vx = (b.vx * b.mass + g.vx * sipMass) / (b.mass + sipMass);
-          b.vy = (b.vy * b.mass + g.vy * sipMass) / (b.mass + sipMass);
-          b.mass += sipMass;
+          absorbIntoBody(b, g.x, g.y, g.vx, g.vy, sipMass);
           g.mass -= sipMass;
           if (g.mass <= 1e-7) gas.splice(i, 1);
           break;
@@ -458,15 +489,13 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Concentric Annulus Dust Sweeping: planets sweep 1 M_earth dust grains along their orbital lane
+  // Concentric Annulus Dust Sweeping (conserving angular momentum spinL)
   for (let i = dust.length - 1; i >= 0; i--) {
     const d = dust[i];
     for (let b of bodies) {
       if (b.mass >= STAR_MASS_THRESHOLD) {
         if (Math.hypot(b.x - d.x, b.y - d.y) < 2.2) {
-          b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
-          b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
-          b.mass += d.mass;
+          absorbIntoBody(b, d.x, d.y, d.vx, d.vy, d.mass);
           dust.splice(i, 1);
           break;
         }
@@ -474,9 +503,7 @@ function stepPhysics(dt = 1.0) {
         const dist = Math.hypot(b.x - d.x, b.y - d.y);
         const feedingR = Math.max(4.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.45);
         if (dist < feedingR) {
-          b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
-          b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
-          b.mass += d.mass;
+          absorbIntoBody(b, d.x, d.y, d.vx, d.vy, d.mass);
           dust.splice(i, 1);
           break;
         }
@@ -484,7 +511,7 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Body-Body Mergers
+  // Body-Body Mergers (conserving spinL)
   for (let i = 0; i < bodies.length; i++) {
     for (let j = i + 1; j < bodies.length; j++) {
       const a = bodies[i], b = bodies[j];
@@ -492,12 +519,8 @@ function stepPhysics(dt = 1.0) {
       const rA = Math.max(2.0, Math.sqrt(a.mass) * 2.0);
       const rB = Math.max(2.0, Math.sqrt(b.mass) * 2.0);
       if (dist < rA + rB) {
-        const totalM = a.mass + b.mass;
-        a.x = (a.x * a.mass + b.x * b.mass) / totalM;
-        a.y = (a.y * a.mass + b.y * b.mass) / totalM;
-        a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
-        a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
-        a.mass = totalM;
+        a.spinL = (a.spinL || 0) + (b.spinL || 0);
+        absorbIntoBody(a, b.x, b.y, b.vx, b.vy, b.mass);
         if (selectedBody === b) selectedBody = a;
         bodies.splice(j, 1);
         j--;
@@ -505,7 +528,7 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Central Star Core Collapse at the Center of Mass
+  // Central Star Core Collapse at the Center of Mass (computing initial cloud spin angular momentum)
   if (collapseThresh < Infinity && !bodies.some(b => b.mass >= STAR_MASS_THRESHOLD)) {
     let coreMass = 0;
     const coreR = 5.5 * PX_PER_AU;
@@ -514,6 +537,7 @@ function stepPhysics(dt = 1.0) {
     }
     if (coreMass > collapseThresh) {
       let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
+      const collapsed = [];
       for (let i = gas.length - 1; i >= 0; i--) {
         const g = gas[i];
         if (Math.hypot(g.x - com.x, g.y - com.y) < coreR) {
@@ -522,23 +546,26 @@ function stepPhysics(dt = 1.0) {
           sumVx += g.vx * g.mass;
           sumVy += g.vy * g.mass;
           totalM += g.mass;
+          collapsed.push(g);
           gas.splice(i, 1);
         }
       }
       if (totalM > 0) {
+        const bx = sumX / totalM, by = sumY / totalM;
+        const bvx = sumVx / totalM, bvy = sumVy / totalM;
+        let spinL = 0;
+        for (let g of collapsed) {
+          spinL += g.mass * ((g.x - bx) * (g.vy - bvy) - (g.y - by) * (g.vx - bvx));
+        }
         bodies.push({
-          x: sumX / totalM,
-          y: sumY / totalM,
-          vx: sumVx / totalM,
-          vy: sumVy / totalM,
-          ax: 0, ay: 0,
-          mass: totalM,
-          trail: []
+          x: bx, y: by, vx: bvx, vy: bvy,
+          ax: 0, ay: 0, mass: totalM,
+          spinL, rotAngle: 0, trail: []
         });
       }
     }
   }
-  // Kick-Free Layered Concentric Planet Formation (no mid-step acceleration jump!)
+  // Kick-Free Layered Concentric Planet Formation
   const hasStar = bodies.some(b => b.mass >= STAR_MASS_THRESHOLD);
   if (hasStar && bodies.length < 9 && dust.length >= 2) {
     const originX = com.x - GRID_SPAN / 2;
@@ -578,15 +605,16 @@ function stepPhysics(dt = 1.0) {
             if (layerOccupied) continue;
 
             const totalM = a.mass + b.mass;
+            const bvx = (a.vx * a.mass + b.vx * b.mass) / totalM;
+            const bvy = (a.vy * a.mass + b.vy * b.mass) / totalM;
+            const spinL = a.mass * ((a.x - mx) * (a.vy - bvy) - (a.y - my) * (a.vx - bvx)) +
+                          b.mass * ((b.x - mx) * (b.vy - bvy) - (b.y - my) * (b.vx - bvx));
+
             bodies.push({
-              x: mx,
-              y: my,
-              vx: (a.vx * a.mass + b.vx * b.mass) / totalM,
-              vy: (a.vy * a.mass + b.vy * b.mass) / totalM,
+              x: mx, y: my, vx: bvx, vy: bvy,
               ax: (a.ax + b.ax) * 0.5,
               ay: (a.ay + b.ay) * 0.5,
-              mass: totalM,
-              trail: []
+              mass: totalM, spinL, rotAngle: 0, trail: []
             });
 
             const hi = Math.max(i, j);
@@ -616,6 +644,7 @@ function render() {
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
+  // 1. Render Smooth Concentric Gas Disk
   let totalGasSolar = 0;
   ctx.globalCompositeOperation = 'lighter';
   const blobRadius = 5.5 * PX_PER_AU;
@@ -626,6 +655,7 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
+  // 2. Draw Snow Line (12 AU) and Outer Disk (40 AU) Reference Rings
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
@@ -642,23 +672,31 @@ function render() {
   ctx.fillText('12 AU (Snow Line)', com.x + SNOW_LINE_AU * PX_PER_AU + 3 / cam.zoom, com.y);
   ctx.fillText('40 AU', com.x + 40 * PX_PER_AU + 3 / cam.zoom, com.y);
 
+  // 3. Draw Concentric Rocky Dust Rings
   ctx.fillStyle = 'rgba(167, 243, 208, 0.60)';
   const dSize = Math.max(1.0, 1.4 / Math.sqrt(cam.zoom));
   for (let i = 0; i < dust.length; i++) {
     ctx.fillRect(dust[i].x, dust[i].y, dSize, dSize);
   }
+  // Find primary central star mass for Hill Sphere calculation r_H = a * (m / 3M)^(1/3)
+  let centralStarMass = 0;
+  for (let b of bodies) {
+    if (b.mass > centralStarMass) centralStarMass = b.mass;
+  }
 
+  // 4. Draw Orbital Trails, Hill Spheres, Spectral Stars & Spinning Planets
   let starCount = 0, giantCount = 0, rockyCount = 0;
   for (let b of bodies) {
-    const isStar = b.mass >= STAR_MASS_THRESHOLD;
-    const isGiant = !isStar && b.mass >= GAS_GIANT_THRESHOLD;
-    if (isStar) starCount++;
-    else if (isGiant) giantCount++;
+    const cls = getBodyClassification(b.mass);
+    const earthMasses = b.mass / EARTH_MASS_IN_SOLAR;
+    if (cls.isStar) starCount++;
+    else if (earthMasses >= 15) giantCount++;
     else rockyCount++;
 
-    if (!isStar && b.trail && b.trail.length > 1) {
-      ctx.strokeStyle = isGiant ? 'rgba(251, 146, 60, 0.28)' : 'rgba(52, 211, 153, 0.28)';
-      ctx.lineWidth = 1.2 / cam.zoom;
+    // Orbital trail
+    if (!cls.isStar && b.trail && b.trail.length > 1) {
+      ctx.strokeStyle = earthMasses >= 15 ? 'rgba(251, 146, 60, 0.25)' : 'rgba(52, 211, 153, 0.25)';
+      ctx.lineWidth = 1.1 / cam.zoom;
       ctx.beginPath();
       ctx.moveTo(b.trail[0].x, b.trail[0].y);
       for (let t = 1; t < b.trail.length; t++) {
@@ -667,26 +705,46 @@ function render() {
       ctx.stroke();
     }
 
-    const earthMasses = b.mass / EARTH_MASS_IN_SOLAR;
-    const radius = isStar
-      ? Math.max(4.5 / cam.zoom, Math.min(20, Math.sqrt(b.mass) * 7.5))
-      : Math.max(2.6 / cam.zoom, Math.min(11, Math.sqrt(earthMasses) * 0.22));
+    const radius = cls.isStar
+      ? Math.max(4.8 / cam.zoom, Math.min(22, Math.sqrt(b.mass) * 8.0))
+      : Math.max(2.8 / cam.zoom, Math.min(11, Math.sqrt(earthMasses) * 0.24));
 
+    // Hill Sphere Ring (Gravitational Feeding Zone) for planets
+    if (!cls.isStar && centralStarMass >= STAR_MASS_THRESHOLD) {
+      const orbitDistPx = Math.hypot(b.x - com.x, b.y - com.y);
+      const hillRadiusPx = orbitDistPx * Math.cbrt(b.mass / (3 * centralStarMass));
+      if (hillRadiusPx > radius + 1.5 / cam.zoom) {
+        ctx.strokeStyle = b === selectedBody ? 'rgba(56, 189, 248, 0.55)' : 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 0.9 / cam.zoom;
+        ctx.setLineDash([2 / cam.zoom, 2 / cam.zoom]);
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, hillRadiusPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Body Sphere with Spectral Temperature Color
     ctx.beginPath();
     ctx.arc(b.x, b.y, radius, 0, Math.PI * 2);
-    if (isStar) {
-      ctx.fillStyle = '#fef08a';
-      ctx.shadowColor = '#f59e0b';
+    ctx.fillStyle = cls.color;
+    if (cls.glow) {
+      ctx.shadowColor = cls.glow;
       ctx.shadowBlur = 24;
-    } else if (isGiant) {
-      ctx.fillStyle = '#fb923c';
-      ctx.shadowBlur = 0;
     } else {
-      ctx.fillStyle = '#34d399';
       ctx.shadowBlur = 0;
     }
     ctx.fill();
     ctx.shadowBlur = 0;
+
+    // Spin Meridian Indicator Line (shows real conserved angular momentum rotation!)
+    const ang = b.rotAngle || 0;
+    ctx.strokeStyle = cls.isStar ? 'rgba(120, 53, 15, 0.65)' : 'rgba(6, 8, 17, 0.75)';
+    ctx.lineWidth = Math.max(1.0 / cam.zoom, radius * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(b.x + Math.cos(ang) * radius * 0.9, b.y + Math.sin(ang) * radius * 0.9);
+    ctx.stroke();
 
     if (b === selectedBody) {
       ctx.strokeStyle = '#38bdf8';
@@ -697,6 +755,7 @@ function render() {
     }
   }
 
+  // 5. Pink Center of Mass Anchor
   ctx.beginPath();
   ctx.arc(com.x, com.y, 3.8 / cam.zoom, 0, Math.PI * 2);
   ctx.fillStyle = '#f472b6';
@@ -711,15 +770,27 @@ function render() {
   document.getElementById('stats').textContent = `Gas Cloud: ${totalGasSolar.toFixed(2)} M☉ | Dust: ${dust.length} M⊕`;
   document.getElementById('bodyStats').textContent = `Stars: ${starCount} | Gas Giants: ${giantCount} | Rocky: ${rockyCount}`;
 
+  // Detailed Click-to-Inspect Readout (Mass, Spectral Temp, Hill Sphere, Spin Angular Momentum)
   const insp = document.getElementById('inspector');
   if (selectedBody && bodies.includes(selectedBody)) {
+    const cls = getBodyClassification(selectedBody.mass);
     const distAU = Math.hypot(selectedBody.x - com.x, selectedBody.y - com.y) / PX_PER_AU;
     const earthM = selectedBody.mass / EARTH_MASS_IN_SOLAR;
-    const type = selectedBody.mass >= STAR_MASS_THRESHOLD ? 'Star' : (earthM >= 15 ? 'Gas Giant' : 'Rocky Planet');
-    const massStr = selectedBody.mass >= 0.05 ? `${selectedBody.mass.toFixed(3)} M☉` : `${earthM.toFixed(1)} M⊕`;
+    const massStr = selectedBody.mass >= 0.013 ? `${selectedBody.mass.toFixed(3)} M☉` : `${earthM.toFixed(1)} M⊕`;
     const periodYr = Math.sqrt(Math.pow(Math.max(0.1, distAU), 3) / Math.max(0.1, com.totalMass));
+    const hillAU = (!cls.isStar && centralStarMass >= STAR_MASS_THRESHOLD)
+      ? distAU * Math.cbrt(selectedBody.mass / (3 * centralStarMass))
+      : 0;
+    const spinDir = (selectedBody.spinL || 0) >= 0 ? 'Prograde (CCW)' : 'Retrograde (CW)';
+    const spinMag = Math.abs((selectedBody.spinL || 0) / Math.max(1e-7, selectedBody.mass)).toFixed(2);
+
     insp.style.display = 'block';
-    insp.innerHTML = `<strong>Selected ${type}</strong><br>Mass: ${massStr}<br>Orbit Radius: ${distAU.toFixed(1)} AU<br>Est. Period: ${periodYr.toFixed(1)} yrs`;
+    insp.innerHTML =
+      `<strong>${cls.label}</strong><br>` +
+      `Mass: ${massStr} (~${cls.tempK.toLocaleString()} K)<br>` +
+      `Orbit: ${distAU.toFixed(1)} AU (${periodYr.toFixed(1)} yrs)<br>` +
+      (hillAU > 0 ? `Hill Sphere: ±${hillAU.toFixed(2)} AU<br>` : '') +
+      `Spin: ${spinDir} (L/M = ${spinMag})`;
   } else {
     insp.style.display = 'none';
   }
@@ -769,4 +840,3 @@ loop();
 </script>
 </body>
 </html>
-
