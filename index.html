@@ -13,11 +13,14 @@
     h3 { margin: 0 0 10px 0; font-size: 16px; color: #7dd3fc; }
     label { display: block; font-size: 12px; margin-top: 8px; }
     input[type=range] { width: 100%; }
+    .btn-row { display: flex; gap: 8px; margin-top: 12px; }
     button {
-      margin-top: 12px; width: 100%; padding: 8px; background: #2563eb;
+      flex: 1; padding: 8px; background: #2563eb;
       color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;
     }
     button:hover { background: #1d4ed8; }
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
     .stats { font-size: 12px; margin-top: 10px; color: #94a3b8; line-height: 1.5; }
     .legend { font-size: 11px; margin-top: 6px; color: #f472b6; display: flex; align-items: center; gap: 6px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #f472b6; display: inline-block; }
@@ -32,7 +35,13 @@
     <label>Gas Pressure (Heat): <span id="pressVal">0.4</span></label>
     <input id="pressure" type="range" min="0" max="1.5" step="0.1" value="0.4">
 
-    <button id="resetBtn">Reset Cloud</button>
+    <label>Simulation Speed: <span id="speedVal">1.0x</span></label>
+    <input id="speed" type="range" min="0" max="5" step="0.25" value="1">
+
+    <div class="btn-row">
+      <button id="pauseBtn" class="secondary">Pause</button>
+      <button id="resetBtn">Reset Cloud</button>
+    </div>
     <div class="stats" id="stats">Gas: 4000 | Stars: 0 | Planets: 0</div>
     <div class="stats" id="zoomStats">Zoom: 1.00x (Scroll to zoom)</div>
     <div class="legend"><span class="dot"></span> System Center of Mass</div>
@@ -58,11 +67,11 @@ const STAR_MASS_THRESHOLD = 180;
 let gas = [];
 let bodies = [];
 let cam = { x: W / 2, y: H / 2, zoom: 1.0, targetZoom: 1.0 };
+let isPaused = false;
 
 const densityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
 const potGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
 
-// Smooth mouse-wheel zoom
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
@@ -93,7 +102,9 @@ function initSimulation() {
   }
 }
 
-function stepPhysics() {
+function stepPhysics(dt = 1.0) {
+  if (dt <= 0) return;
+
   const pressureCoeff = parseFloat(document.getElementById('pressure').value) * 1.5;
   const cellW = W / GRID_SIZE;
   const cellH = H / GRID_SIZE;
@@ -154,6 +165,8 @@ function stepPhysics() {
     }
   }
 
+  const drag = Math.pow(0.996, dt);
+
   for (let i = gas.length - 1; i >= 0; i--) {
     const p = gas[i];
     const gx = Math.floor((p.x - offsetX) / cellW);
@@ -166,8 +179,8 @@ function stepPhysics() {
       const pFx = -(densityGrid[idx + 1] - densityGrid[idx - 1]) * pressureCoeff * 0.015;
       const pFy = -(densityGrid[idx + GRID_SIZE] - densityGrid[idx - GRID_SIZE]) * pressureCoeff * 0.015;
 
-      p.vx += gFx + pFx;
-      p.vy += gFy + pFy;
+      p.vx += (gFx + pFx) * dt;
+      p.vy += (gFy + pFy) * dt;
     }
 
     let accreted = false;
@@ -189,15 +202,15 @@ function stepPhysics() {
       }
 
       const f = (G * b.mass) / distSq;
-      p.vx += (dx / dist) * f;
-      p.vy += (dy / dist) * f;
+      p.vx += (dx / dist) * f * dt;
+      p.vy += (dy / dist) * f * dt;
     }
 
     if (!accreted) {
-      p.vx *= 0.996;
-      p.vy *= 0.996;
-      p.x += p.vx;
-      p.y += p.vy;
+      p.vx *= drag;
+      p.vy *= drag;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
     }
   }
 
@@ -223,8 +236,8 @@ function stepPhysics() {
       }
 
       const f = (G * a.mass * b.mass) / distSq;
-      const fx = (dx / dist) * f;
-      const fy = (dy / dist) * f;
+      const fx = (dx / dist) * f * dt;
+      const fy = (dy / dist) * f * dt;
       a.vx += fx / a.mass;
       a.vy += fy / a.mass;
       b.vx -= fx / b.mass;
@@ -233,13 +246,12 @@ function stepPhysics() {
   }
 
   for (let b of bodies) {
-    b.x += b.vx;
-    b.y += b.vy;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
   }
 }
 
 function render() {
-  // Compute overall system Center of Mass (gas + bodies)
   let totalMass = 0, comX = 0, comY = 0;
   for (let i = 0; i < gas.length; i++) {
     totalMass += gas[i].mass;
@@ -259,7 +271,6 @@ function render() {
     comY = H / 2;
   }
 
-  // Camera tracks heaviest body, or system COM if no bodies exist yet
   let targetX = comX;
   let targetY = comY;
   if (bodies.length > 0) {
@@ -281,12 +292,10 @@ function render() {
   ctx.fillRect(0, 0, W, H);
 
   ctx.save();
-  // Translate to screen center, scale by zoom, then translate by negative camera pos
   ctx.translate(W / 2, H / 2);
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
-  // Draw Gas Cloud
   ctx.globalCompositeOperation = 'lighter';
   ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
   for (let i = 0; i < gas.length; i++) {
@@ -294,7 +303,6 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
-  // Draw Stars and Planets
   let starCount = 0, planetCount = 0;
   for (let b of bodies) {
     const isStar = b.mass >= STAR_MASS_THRESHOLD;
@@ -316,7 +324,6 @@ function render() {
     ctx.shadowBlur = 0;
   }
 
-  // Draw non-interacting Pink Center of Mass marker (scales inversely with zoom so it stays crisp)
   const comRadius = 4.5 / cam.zoom;
   ctx.beginPath();
   ctx.arc(comX, comY, comRadius, 0, Math.PI * 2);
@@ -335,7 +342,17 @@ function render() {
 }
 
 function loop() {
-  stepPhysics();
+  if (!isPaused) {
+    const simSpeed = parseFloat(document.getElementById('speed').value);
+    if (simSpeed > 0) {
+      // Sub-step when speed > 1x to keep orbital physics accurate
+      const steps = Math.ceil(simSpeed);
+      const dt = simSpeed / steps;
+      for (let s = 0; s < steps; s++) {
+        stepPhysics(dt);
+      }
+    }
+  }
   render();
   requestAnimationFrame(loop);
 }
@@ -346,6 +363,16 @@ document.getElementById('spin').addEventListener('input', (e) => {
 
 document.getElementById('pressure').addEventListener('input', (e) => {
   document.getElementById('pressVal').textContent = e.target.value;
+});
+
+document.getElementById('speed').addEventListener('input', (e) => {
+  document.getElementById('speedVal').textContent = parseFloat(e.target.value).toFixed(2) + 'x';
+});
+
+const pauseBtn = document.getElementById('pauseBtn');
+pauseBtn.addEventListener('click', () => {
+  isPaused = !isPaused;
+  pauseBtn.textContent = isPaused ? 'Resume' : 'Pause';
 });
 
 document.getElementById('resetBtn').addEventListener('click', initSimulation);
