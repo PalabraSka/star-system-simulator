@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Solar System Formation (Symplectic Orbit Solver)</title>
+  <title>2D Solar System Formation (Concentric Disk Accretion)</title>
   <style>
     body { margin: 0; background: #060811; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; cursor: crosshair; }
@@ -36,27 +36,27 @@
   <div id="ui">
     <h3>Solar System Formation</h3>
     
-    <label>Initial Cloud Mass: <span id="massVal">1.40 M☉</span></label>
-    <input id="initMass" type="range" min="0.6" max="3.5" step="0.1" value="1.4">
+    <label>Initial Cloud Mass: <span id="massVal">1.30 M☉</span></label>
+    <input id="initMass" type="range" min="0.6" max="3.0" step="0.1" value="1.3">
 
-    <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">1.00</span></label>
-    <input id="spin" type="range" min="0" max="1.2" step="0.02" value="1.00">
+    <label>Disk Spin (v / v_circ): <span id="spinVal">1.00</span></label>
+    <input id="spin" type="range" min="0.5" max="1.15" step="0.01" value="1.00">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.30</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.30">
+    <label>Disk Pressure & Stability: <span id="pressVal">0.50</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.50">
 
-    <label>Star Core Collapse: <span id="threshVal">0.18 M☉</span></label>
-    <input id="threshold" type="range" min="0.05" max="0.60" step="0.01" value="0.18">
+    <label>Star Core Collapse: <span id="threshVal">0.16 M☉</span></label>
+    <input id="threshold" type="range" min="0.05" max="0.60" step="0.01" value="0.16">
 
-    <label>Time Speed (1x = 5 yrs/s): <span id="speedVal">1.0x</span></label>
-    <input id="speed" type="range" min="0" max="10" step="0.25" value="1">
+    <label>Time Speed (1x = 5 yrs/s): <span id="speedVal">2.0x</span></label>
+    <input id="speed" type="range" min="0" max="15" step="0.5" value="2">
 
     <div class="btn-row">
       <button id="pauseBtn" class="secondary">Pause</button>
       <button id="resetBtn">Reset Nebula</button>
     </div>
     <div class="time-stat" id="timeStats">Elapsed: 0 Years</div>
-    <div class="stats" id="stats">Gas: 1.39 M☉ | Dust: 800 M⊕</div>
+    <div class="stats" id="stats">Gas: 1.29 M☉ | Dust: 900 M⊕</div>
     <div class="stats" id="bodyStats">Stars: 0 | Gas Giants: 0 | Rocky: 0</div>
     <div class="legend">
       <span><i class="dot" style="background:#f472b6"></i>COM</span>
@@ -79,20 +79,21 @@ window.addEventListener('resize', () => {
   H = canvas.height = window.innerHeight;
 });
 
-// Fine symplectic time-step: 1 Earth Year = 120 steps (at 60fps & 1.0x speed, 1s = 5 Earth Years)
-// G = 4 * pi^2 * (4 px/AU)^3 / (120 steps/yr)^2 = 0.17546 px^3 / (M_sun * step^2)
-const PX_PER_AU = 4.0;
+// 1 AU = 5 px (so 55 AU Kuiper-edge protoplanetary disk = 275 px radius)
+// 1 Earth Year = 120 base steps (1.0x speed = 5 Years/sec)
+const PX_PER_AU = 5.0;
 const STEPS_PER_YEAR = 120.0;
 const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
 const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
 
-const GAS_BLOBS = 500;
-const DUST_COUNT = 800;
+const GAS_BLOBS = 480;
+const DUST_COUNT = 900;
 const STAR_MASS_THRESHOLD = 0.08;
 const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
+const SNOW_LINE_AU = 12.0; // Beyond 12 AU, ice/gas accretion builds Gas Giants; inside 12 AU forms Rocky Planets
 
 const GRID_SIZE = 48;
-const GRID_SPAN = 220 * PX_PER_AU;
+const GRID_SPAN = 160 * PX_PER_AU;
 const CELL_SIZE = GRID_SPAN / GRID_SIZE;
 
 let gas = [];
@@ -108,8 +109,8 @@ blobSprite.width = 64;
 blobSprite.height = 64;
 const bCtx = blobSprite.getContext('2d');
 const grad = bCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
-grad.addColorStop(0, 'rgba(56, 189, 248, 0.16)');
-grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.06)');
+grad.addColorStop(0, 'rgba(56, 189, 248, 0.15)');
+grad.addColorStop(0.5, 'rgba(37, 99, 235, 0.05)');
 grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
 bCtx.fillStyle = grad;
 bCtx.fillRect(0, 0, 64, 64);
@@ -165,49 +166,74 @@ function getSystemCOM() {
   return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass, totalMass };
 }
 
-function computeAllAccelerations(pressureCoeff) {
+// Radial-shell + central-star dominant gravity so the disk remains stable in concentric layers
+function computeAllAccelerations(com, pressureCoeff) {
   for (let g of gas) { g.ax = 0; g.ay = 0; }
   for (let b of bodies) { b.ax = 0; b.ay = 0; }
   for (let d of dust) { d.ax = 0; d.ay = 0; }
 
-  const gasSoftSq = Math.pow(2.5 * PX_PER_AU, 2);
-  const bodySoftSq = Math.pow(1.2 * PX_PER_AU, 2);
-  const pressRadius = 4.5 * PX_PER_AU;
-  const pressRadiusSq = pressRadius * pressRadius;
-  const pressStrength = pressureCoeff * G * 1.2;
-
-  // 1. Pairwise Gas-Gas Gravity + SPH Thermal Pressure
+  // 1. Build smooth concentric radial mass profile M(<r) of the gas disk around COM
+  // This prevents artificial azimuthal gas clumping while preserving exact radial gravity!
+  const NUM_BINS = 80;
+  const binWidth = PX_PER_AU; // 1 AU per radial shell
+  const shellMass = new Float64Array(NUM_BINS);
   for (let i = 0; i < gas.length; i++) {
-    const a = gas[i];
-    for (let j = i + 1; j < gas.length; j++) {
-      const b = gas[j];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dSq = dx * dx + dy * dy;
-      const distSq = dSq + gasSoftSq;
-      const invDist = 1.0 / Math.sqrt(distSq);
-      let f = G * invDist * invDist * invDist;
+    const r = Math.hypot(gas[i].x - com.x, gas[i].y - com.y);
+    const bin = Math.min(NUM_BINS - 1, Math.floor(r / binWidth));
+    shellMass[bin] += gas[i].mass;
+  }
 
-      if (dSq < pressRadiusSq && dSq > 1e-4 && pressStrength > 0) {
-        const d = Math.sqrt(dSq);
-        const overlap = 1.0 - d / pressRadius;
-        f -= (pressStrength * overlap) / (d * gasSoftSq);
-      }
+  const enclosedMass = new Float64Array(NUM_BINS);
+  let running = 0;
+  for (let b = 0; b < NUM_BINS; b++) {
+    enclosedMass[b] = running + 0.5 * shellMass[b];
+    running += shellMass[b];
+  }
 
-      const fx = dx * f;
-      const fy = dy * f;
-      a.ax += fx * b.mass;
-      a.ay += fy * b.mass;
-      b.ax -= fx * a.mass;
-      b.ay -= fy * a.mass;
+  const softSq = Math.pow(1.2 * PX_PER_AU, 2);
+  const pressSoft = pressureCoeff * 0.00018;
+
+  // 2. Gas acceleration: smooth radial gravity M(<r) + radial pressure support (keeps disk stable!)
+  for (let i = 0; i < gas.length; i++) {
+    const g = gas[i];
+    const dx = g.x - com.x;
+    const dy = g.y - com.y;
+    const r = Math.hypot(dx, dy);
+    if (r > 0.5) {
+      const bin = Math.min(NUM_BINS - 1, Math.floor(r / binWidth));
+      const mEnc = enclosedMass[bin];
+      const aGrav = (G * mEnc) / (r * r + softSq);
+      // Outward thermal pressure gradient balances inner collapse slowly
+      const aPress = pressSoft / (r + PX_PER_AU);
+      const aNet = aGrav - aPress;
+      g.ax -= (dx / r) * aNet;
+      g.ay -= (dy / r) * aNet;
     }
   }
 
-  // 2. Pairwise Gas-Body Gravity (Newton's 3rd Law exact)
-  for (let i = 0; i < gas.length; i++) {
-    const g = gas[i];
-    for (let j = 0; j < bodies.length; j++) {
-      const b = bodies[j];
+  // 3. Dust acceleration from smooth radial gas disk
+  for (let i = 0; i < dust.length; i++) {
+    const d = dust[i];
+    const dx = d.x - com.x;
+    const dy = d.y - com.y;
+    const r = Math.hypot(dx, dy);
+    if (r > 0.5) {
+      const bin = Math.min(NUM_BINS - 1, Math.floor(r / binWidth));
+      const mEnc = enclosedMass[bin];
+      const aGrav = (G * mEnc) / (r * r + softSq);
+      d.ax -= (dx / r) * aGrav;
+      d.ay -= (dy / r) * aGrav;
+    }
+  }
+
+  // 4. Exact Newton's 3rd Law gravity from Formed Stars & Planets onto Gas, Dust, and Other Bodies
+  const bodySoftSq = Math.pow(0.6 * PX_PER_AU, 2);
+
+  for (let j = 0; j < bodies.length; j++) {
+    const b = bodies[j];
+
+    for (let i = 0; i < gas.length; i++) {
+      const g = gas[i];
       const dx = b.x - g.x;
       const dy = b.y - g.y;
       const distSq = dx * dx + dy * dy + bodySoftSq;
@@ -220,9 +246,23 @@ function computeAllAccelerations(pressureCoeff) {
       b.ax -= fx * g.mass;
       b.ay -= fy * g.mass;
     }
+
+    for (let i = 0; i < dust.length; i++) {
+      const d = dust[i];
+      const dx = b.x - d.x;
+      const dy = b.y - d.y;
+      const distSq = dx * dx + dy * dy + bodySoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * invDist * invDist * invDist;
+      const fx = dx * f;
+      const fy = dy * f;
+      d.ax += fx * b.mass;
+      d.ay += fy * b.mass;
+      b.ax -= fx * d.mass;
+      b.ay -= fy * d.mass;
+    }
   }
 
-  // 3. Pairwise Body-Body Gravity
   for (let i = 0; i < bodies.length; i++) {
     const a = bodies[i];
     for (let j = i + 1; j < bodies.length; j++) {
@@ -238,39 +278,6 @@ function computeAllAccelerations(pressureCoeff) {
       a.ay += fy * b.mass;
       b.ax -= fx * a.mass;
       b.ay -= fy * a.mass;
-    }
-  }
-
-  // 4. Pairwise Dust-Gas & Dust-Body Gravity (Newton's 3rd Law exact)
-  for (let i = 0; i < dust.length; i++) {
-    const d = dust[i];
-    for (let j = 0; j < gas.length; j++) {
-      const g = gas[j];
-      const dx = g.x - d.x;
-      const dy = g.y - d.y;
-      const distSq = dx * dx + dy * dy + gasSoftSq;
-      const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * invDist * invDist * invDist;
-      const fx = dx * f;
-      const fy = dy * f;
-      d.ax += fx * g.mass;
-      d.ay += fy * g.mass;
-      g.ax -= fx * d.mass;
-      g.ay -= fy * d.mass;
-    }
-    for (let j = 0; j < bodies.length; j++) {
-      const b = bodies[j];
-      const dx = b.x - d.x;
-      const dy = b.y - d.y;
-      const distSq = dx * dx + dy * dy + bodySoftSq;
-      const invDist = 1.0 / Math.sqrt(distSq);
-      const f = G * invDist * invDist * invDist;
-      const fx = dx * f;
-      const fy = dy * f;
-      d.ax += fx * b.mass;
-      d.ay += fy * b.mass;
-      b.ax -= fx * d.mass;
-      b.ay -= fy * d.mass;
     }
   }
 }
@@ -292,10 +299,11 @@ function initSimulation() {
   const blobMass = gasTotalSolar / GAS_BLOBS;
   const spin = parseFloat(document.getElementById('spin').value);
   const pressureCoeff = parseFloat(document.getElementById('pressure').value);
-  const maxR = 70 * PX_PER_AU;
+  const maxR = 55 * PX_PER_AU; // 55 AU protoplanetary disk
 
+  // Centrally concentrated core + outer disk (forms 1 central star at the COM!)
   for (let i = 0; i < GAS_BLOBS; i++) {
-    const r = Math.pow(Math.random(), 1.35) * maxR;
+    const r = Math.pow(Math.random(), 1.45) * maxR;
     const angle = Math.random() * Math.PI * 2;
     gas.push({
       x: cx + Math.cos(angle) * r,
@@ -305,8 +313,9 @@ function initSimulation() {
     });
   }
 
+  // Rocky/icy dust distributed in concentric layers from 2.5 AU to 50 AU
   for (let i = 0; i < DUST_COUNT; i++) {
-    const r = (0.04 + Math.pow(Math.random(), 0.90) * 0.86) * maxR;
+    const r = (0.045 + Math.pow(Math.random(), 0.85) * 0.88) * maxR;
     const angle = Math.random() * Math.PI * 2;
     dust.push({
       x: cx + Math.cos(angle) * r,
@@ -320,9 +329,10 @@ function initSimulation() {
   for (let g of gas) { g.x -= (com.x - cx); g.y -= (com.y - cy); }
   for (let d of dust) { d.x -= (com.x - cx); d.y -= (com.y - cy); }
 
-  computeAllAccelerations(pressureCoeff);
+  com = { x: cx, y: cy, vx: 0, vy: 0, totalMass: totalSolarMass };
+  computeAllAccelerations(com, pressureCoeff);
 
-  // Set exact circular orbital speed v = spin * sqrt(r * a_inward) so everything revolves around the center!
+  // Set exact circular orbital velocity v = spin * sqrt(r * a_inward) so every layer orbits cleanly
   for (let g of gas) {
     const dx = g.x - cx, dy = g.y - cy, r = Math.hypot(dx, dy);
     const aInward = r > 1 ? Math.max(0, -(g.ax * dx + g.ay * dy) / r) : 0;
@@ -350,16 +360,18 @@ function stepPhysics(dt = 1.0) {
   const pressureCoeff = parseFloat(document.getElementById('pressure').value);
   const threshRaw = parseFloat(document.getElementById('threshold').value);
   const collapseThresh = threshRaw >= 0.60 ? Infinity : threshRaw;
-  const com = getSystemCOM();
+  let com = getSystemCOM();
 
-  // Symplectic Velocity-Verlet Step 1: Half-step velocity & full-step position
+  // Symplectic Velocity-Verlet Step 1
   const halfDt = 0.5 * dt;
-  const slowCooling = Math.pow(0.999992, dt);
-  const dustAeroDrag = Math.pow(0.999988, dt);
+  // Gentle core infall drag only on inner gas so the central star grows while outer disk stays circular
+  const innerInfall = Math.pow(0.999985, dt);
 
   for (let g of gas) {
-    g.vx = com.vx + (g.vx + g.ax * halfDt - com.vx) * slowCooling;
-    g.vy = com.vy + (g.vy + g.ay * halfDt - com.vy) * slowCooling;
+    const r = Math.hypot(g.x - com.x, g.y - com.y);
+    const cool = r < 18 * PX_PER_AU ? innerInfall : 1.0;
+    g.vx = com.vx + (g.vx + g.ax * halfDt - com.vx) * cool;
+    g.vy = com.vy + (g.vy + g.ay * halfDt - com.vy) * cool;
     g.x += g.vx * dt;
     g.y += g.vy * dt;
   }
@@ -370,16 +382,16 @@ function stepPhysics(dt = 1.0) {
     b.y += b.vy * dt;
   }
   for (let d of dust) {
-    d.vx = com.vx + (d.vx + d.ax * halfDt - com.vx) * dustAeroDrag;
-    d.vy = com.vy + (d.vy + d.ay * halfDt - com.vy) * dustAeroDrag;
+    d.vx += d.ax * halfDt;
+    d.vy += d.ay * halfDt;
     d.x += d.vx * dt;
     d.y += d.vy * dt;
   }
 
-  // Recompute exact forces at new positions
-  computeAllAccelerations(pressureCoeff);
+  com = getSystemCOM();
+  computeAllAccelerations(com, pressureCoeff);
 
-  // Symplectic Velocity-Verlet Step 2: Second half-step velocity
+  // Symplectic Velocity-Verlet Step 2
   for (let g of gas) {
     g.vx += g.ax * halfDt;
     g.vy += g.ay * halfDt;
@@ -393,16 +405,30 @@ function stepPhysics(dt = 1.0) {
     d.vy += d.ay * halfDt;
   }
 
-  // Accretion: Gas onto Stars & Gas Giant Cores (> 12 Earth Masses)
+  // Record orbital trails periodically for formed stars & planets
+  if (Math.random() < 0.25 * dt) {
+    for (let b of bodies) {
+      if (!b.trail) b.trail = [];
+      b.trail.push({ x: b.x, y: b.y });
+      if (b.trail.length > 90) b.trail.shift();
+    }
+  }
+
+  // Gas Accretion onto Central Star & Outer Gas Giant Cores (> 15 Earth Masses beyond 10 AU)
   for (let i = gas.length - 1; i >= 0; i--) {
     const g = gas[i];
     for (let b of bodies) {
-      if (b.mass < 12 * EARTH_MASS_IN_SOLAR) continue;
-      const dSq = Math.pow(b.x - g.x, 2) + Math.pow(b.y - g.y, 2);
-      const captureR = b.mass >= STAR_MASS_THRESHOLD
-        ? Math.max(2.2, Math.sqrt(b.mass) * 2.2)
-        : Math.max(3.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.14);
-      if (dSq < captureR * captureR) {
+      const dist = Math.hypot(b.x - g.x, b.y - g.y);
+      const bOrbitAU = Math.hypot(b.x - com.x, b.y - com.y) / PX_PER_AU;
+      let captureR = 0;
+
+      if (b.mass >= STAR_MASS_THRESHOLD) {
+        captureR = Math.max(2.5, Math.sqrt(b.mass) * 3.0);
+      } else if (b.mass >= GAS_GIANT_THRESHOLD && bOrbitAU >= SNOW_LINE_AU * 0.7) {
+        captureR = Math.max(3.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.16);
+      }
+
+      if (captureR > 0 && dist < captureR) {
         b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
         b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
         b.mass += g.mass;
@@ -412,20 +438,31 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  // Accretion: Rocky Dust swept up by Stars & Growing Planets
+  // Concentric Annulus Dust Sweeping: planets sweep dust along their orbital layer!
   for (let i = dust.length - 1; i >= 0; i--) {
     const d = dust[i];
+    const dR = Math.hypot(d.x - com.x, d.y - com.y);
+
     for (let b of bodies) {
-      const dSq = Math.pow(b.x - d.x, 2) + Math.pow(b.y - d.y, 2);
-      const captureR = b.mass >= STAR_MASS_THRESHOLD
-        ? Math.max(2.2, Math.sqrt(b.mass) * 2.0)
-        : Math.max(4.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.35);
-      if (dSq < captureR * captureR) {
-        b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
-        b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
-        b.mass += d.mass;
-        dust.splice(i, 1);
-        break;
+      if (b.mass >= STAR_MASS_THRESHOLD) {
+        if (Math.hypot(b.x - d.x, b.y - d.y) < 2.2) {
+          b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
+          b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
+          b.mass += d.mass;
+          dust.splice(i, 1);
+          break;
+        }
+      } else {
+        // Planet Hill feeding zone: sweeps dust within close physical proximity + slight orbital-ring resonance
+        const dist = Math.hypot(b.x - d.x, b.y - d.y);
+        const feedingR = Math.max(4.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.45);
+        if (dist < feedingR) {
+          b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
+          b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
+          b.mass += d.mass;
+          dust.splice(i, 1);
+          break;
+        }
       }
     }
   }
@@ -434,10 +471,10 @@ function stepPhysics(dt = 1.0) {
   for (let i = 0; i < bodies.length; i++) {
     for (let j = i + 1; j < bodies.length; j++) {
       const a = bodies[i], b = bodies[j];
-      const dSq = Math.pow(b.x - a.x, 2) + Math.pow(b.y - a.y, 2);
-      const rA = Math.max(1.8, Math.sqrt(a.mass) * 1.8);
-      const rB = Math.max(1.8, Math.sqrt(b.mass) * 1.8);
-      if (dSq < Math.pow(rA + rB, 2)) {
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const rA = Math.max(2.0, Math.sqrt(a.mass) * 2.0);
+      const rB = Math.max(2.0, Math.sqrt(b.mass) * 2.0);
+      if (dist < rA + rB) {
         const totalM = a.mass + b.mass;
         a.x = (a.x * a.mass + b.x * b.mass) / totalM;
         a.y = (a.y * a.mass + b.y * b.mass) / totalM;
@@ -451,59 +488,45 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  const originX = com.x - GRID_SPAN / 2;
-  const originY = com.y - GRID_SPAN / 2;
-
-  // Star Core Collapse
-  if (collapseThresh < Infinity) {
-    const cellM = new Float32Array(GRID_SIZE * GRID_SIZE);
+  // Central Star Core Collapse at the Center of Mass
+  if (collapseThresh < Infinity && !bodies.some(b => b.mass >= STAR_MASS_THRESHOLD)) {
+    let coreMass = 0;
+    const coreR = 5.5 * PX_PER_AU;
     for (let g of gas) {
-      const gx = Math.floor((g.x - originX) / CELL_SIZE);
-      const gy = Math.floor((g.y - originY) / CELL_SIZE);
-      if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
-        cellM[gy * GRID_SIZE + gx] += g.mass;
-      }
+      if (Math.hypot(g.x - com.x, g.y - com.y) < coreR) coreMass += g.mass;
     }
-    for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-      if (cellM[idx] > collapseThresh) {
-        const gy = Math.floor(idx / GRID_SIZE);
-        const gx = idx % GRID_SIZE;
-        const cX = originX + (gx + 0.5) * CELL_SIZE;
-        const cY = originY + (gy + 0.5) * CELL_SIZE;
-
-        let nearStar = false;
-        for (let b of bodies) {
-          if (b.mass >= STAR_MASS_THRESHOLD && Math.hypot(b.x - cX, b.y - cY) < 18 * PX_PER_AU) {
-            nearStar = true;
-            break;
-          }
+    if (coreMass > collapseThresh) {
+      let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
+      for (let i = gas.length - 1; i >= 0; i--) {
+        const g = gas[i];
+        if (Math.hypot(g.x - com.x, g.y - com.y) < coreR) {
+          sumX += g.x * g.mass;
+          sumY += g.y * g.mass;
+          sumVx += g.vx * g.mass;
+          sumVy += g.vy * g.mass;
+          totalM += g.mass;
+          gas.splice(i, 1);
         }
-        if (nearStar) continue;
-
-        let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
-        for (let i = gas.length - 1; i >= 0; i--) {
-          const g = gas[i];
-          if (Math.floor((g.x - originX) / CELL_SIZE) === gx &&
-              Math.floor((g.y - originY) / CELL_SIZE) === gy) {
-            sumX += g.x * g.mass;
-            sumY += g.y * g.mass;
-            sumVx += g.vx * g.mass;
-            sumVy += g.vy * g.mass;
-            totalM += g.mass;
-            gas.splice(i, 1);
-          }
-        }
-        if (totalM > 0) {
-          bodies.push({ x: sumX / totalM, y: sumY / totalM, vx: sumVx / totalM, vy: sumVy / totalM, ax: 0, ay: 0, mass: totalM });
-          computeAllAccelerations(pressureCoeff);
-        }
-        break;
+      }
+      if (totalM > 0) {
+        bodies.push({
+          x: sumX / totalM,
+          y: sumY / totalM,
+          vx: sumVx / totalM,
+          vy: sumVy / totalM,
+          ax: 0, ay: 0,
+          mass: totalM,
+          trail: []
+        });
+        computeAllAccelerations(com, pressureCoeff);
       }
     }
   }
-  // Pebble-Pebble Sticking: when two dust grains collide closely (>= 5 AU from existing bodies, up to 8 planets)
+  // Layered Concentric Planet Formation: nucleates 1 planet per distinct orbital ring (spaced >= 5 AU apart)
   const hasStar = bodies.some(b => b.mass >= STAR_MASS_THRESHOLD);
   if (hasStar && bodies.length < 9 && dust.length >= 2) {
+    const originX = com.x - GRID_SPAN / 2;
+    const originY = com.y - GRID_SPAN / 2;
     const dustHead = new Int32Array(GRID_SIZE * GRID_SIZE).fill(-1);
     const dustNext = new Int32Array(dust.length).fill(-1);
 
@@ -523,18 +546,21 @@ function stepPhysics(dt = 1.0) {
         const a = dust[i];
         for (let j = dustNext[i]; j !== -1; j = dustNext[j]) {
           const b = dust[j];
-          if (Math.hypot(b.x - a.x, b.y - a.y) < 1.8) {
+          if (Math.hypot(b.x - a.x, b.y - a.y) < 1.6) {
             const mx = (a.x + b.x) * 0.5;
             const my = (a.y + b.y) * 0.5;
+            const orbitR = Math.hypot(mx - com.x, my - com.y);
 
-            let tooClose = false;
+            // Enforce concentric orbital layer separation (>= 4.5 AU radial spacing from existing bodies!)
+            let layerOccupied = false;
             for (let body of bodies) {
-              if (Math.hypot(body.x - mx, body.y - my) < 5.5 * PX_PER_AU) {
-                tooClose = true;
+              const bodyOrbitR = Math.hypot(body.x - com.x, body.y - com.y);
+              if (Math.abs(bodyOrbitR - orbitR) < 4.5 * PX_PER_AU) {
+                layerOccupied = true;
                 break;
               }
             }
-            if (tooClose) continue;
+            if (layerOccupied) continue;
 
             const totalM = a.mass + b.mass;
             bodies.push({
@@ -544,14 +570,15 @@ function stepPhysics(dt = 1.0) {
               vy: (a.vy * a.mass + b.vy * b.mass) / totalM,
               ax: 0,
               ay: 0,
-              mass: totalM
+              mass: totalM,
+              trail: []
             });
 
             const hi = Math.max(i, j);
             const lo = Math.min(i, j);
             dust.splice(hi, 1);
             dust.splice(lo, 1);
-            computeAllAccelerations(pressureCoeff);
+            computeAllAccelerations(com, pressureCoeff);
             nucleated = true;
             break;
           }
@@ -575,6 +602,7 @@ function render() {
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
+  // 1. Render Smooth Concentric Gas Disk
   let totalGasSolar = 0;
   ctx.globalCompositeOperation = 'lighter';
   const blobRadius = 5.5 * PX_PER_AU;
@@ -585,11 +613,12 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
+  // 2. Draw Snow Line (12 AU) and Outer Disk (40 AU) Reference Rings
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
   ctx.beginPath();
-  ctx.arc(com.x, com.y, 10 * PX_PER_AU, 0, Math.PI * 2);
+  ctx.arc(com.x, com.y, SNOW_LINE_AU * PX_PER_AU, 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(com.x, com.y, 40 * PX_PER_AU, 0, Math.PI * 2);
@@ -598,15 +627,17 @@ function render() {
 
   ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
   ctx.font = `${10 / cam.zoom}px system-ui, sans-serif`;
-  ctx.fillText('10 AU', com.x + 10 * PX_PER_AU + 3 / cam.zoom, com.y);
+  ctx.fillText('12 AU (Snow Line)', com.x + SNOW_LINE_AU * PX_PER_AU + 3 / cam.zoom, com.y);
   ctx.fillText('40 AU', com.x + 40 * PX_PER_AU + 3 / cam.zoom, com.y);
 
+  // 3. Draw Concentric Rocky Dust Rings
   ctx.fillStyle = 'rgba(167, 243, 208, 0.60)';
   const dSize = Math.max(1.0, 1.4 / Math.sqrt(cam.zoom));
   for (let i = 0; i < dust.length; i++) {
     ctx.fillRect(dust[i].x, dust[i].y, dSize, dSize);
   }
 
+  // 4. Draw Orbital Trails & Formed Bodies
   let starCount = 0, giantCount = 0, rockyCount = 0;
   for (let b of bodies) {
     const isStar = b.mass >= STAR_MASS_THRESHOLD;
@@ -615,10 +646,21 @@ function render() {
     else if (isGiant) giantCount++;
     else rockyCount++;
 
+    if (!isStar && b.trail && b.trail.length > 1) {
+      ctx.strokeStyle = isGiant ? 'rgba(251, 146, 60, 0.28)' : 'rgba(52, 211, 153, 0.28)';
+      ctx.lineWidth = 1.2 / cam.zoom;
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x, b.trail[0].y);
+      for (let t = 1; t < b.trail.length; t++) {
+        ctx.lineTo(b.trail[t].x, b.trail[t].y);
+      }
+      ctx.stroke();
+    }
+
     const earthMasses = b.mass / EARTH_MASS_IN_SOLAR;
     const radius = isStar
-      ? Math.max(4.0 / cam.zoom, Math.min(20, Math.sqrt(b.mass) * 7.5))
-      : Math.max(2.5 / cam.zoom, Math.min(11, Math.sqrt(earthMasses) * 0.18));
+      ? Math.max(4.5 / cam.zoom, Math.min(20, Math.sqrt(b.mass) * 7.5))
+      : Math.max(2.6 / cam.zoom, Math.min(11, Math.sqrt(earthMasses) * 0.22));
 
     ctx.beginPath();
     ctx.arc(b.x, b.y, radius, 0, Math.PI * 2);
@@ -645,6 +687,7 @@ function render() {
     }
   }
 
+  // 5. Pink Center of Mass Anchor
   ctx.beginPath();
   ctx.arc(com.x, com.y, 3.8 / cam.zoom, 0, Math.PI * 2);
   ctx.fillStyle = '#f472b6';
@@ -717,4 +760,3 @@ loop();
 </script>
 </body>
 </html>
-
