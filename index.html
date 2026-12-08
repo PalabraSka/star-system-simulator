@@ -303,6 +303,27 @@ function render() {
       ctx.shadowBlur = 0;
     }
     ctx.fill();
-    ctx.shadowBlur = 0;
-  }
+    // Restore camera transform for the next frame
+ctx.restore();
+document.getElementById('stats').textContent =
+Gas: ${gas.length} | Stars: ${starCount} | Planets: ${planetCount};
+}
+function loop() {
+stepPhysics();
+render();
+requestAnimationFrame(loop);
+}
+// UI Event Listeners
+document.getElementById('spin').addEventListener('input', (e) => {
+document.getElementById('spinVal').textContent = e.target.value;
+});
+document.getElementById('pressure').addEventListener('input', (e) => {
+document.getElementById('pressVal').textContent = e.target.value;
+});
+document.getElementById('resetBtn').addEventListener('click', initSimulation);
+// Start simulation
+initSimulation();
+loop();
+  ctx.shadowBlur = 0;
+}
 
