@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Star & Planet Formation Toy (AU / Year Scale)</title>
+  <title>2D Protoplanetary Disk: Fluid Gas + Rocky Dust</title>
   <style>
-    body { margin: 0; background: #070913; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
-    canvas { display: block; }
+    body { margin: 0; background: #060811; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
+    canvas { display: block; cursor: crosshair; }
     #ui {
-      position: absolute; top: 15px; left: 15px; background: rgba(15, 20, 35, 0.88);
-      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 270px;
+      position: absolute; top: 15px; left: 15px; background: rgba(13, 18, 32, 0.90);
+      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 275px;
     }
-    h3 { margin: 0 0 8px 0; font-size: 16px; color: #7dd3fc; }
+    h3 { margin: 0 0 8px 0; font-size: 15px; color: #7dd3fc; }
     label { display: block; font-size: 12px; margin-top: 8px; }
     input[type=range] { width: 100%; }
     .btn-row { display: flex; gap: 8px; margin-top: 12px; }
@@ -23,13 +23,18 @@
     button.secondary:hover { background: #475569; }
     .stats { font-size: 12px; margin-top: 8px; color: #94a3b8; line-height: 1.5; }
     .time-stat { font-size: 13px; margin-top: 8px; color: #38bdf8; font-weight: 600; }
-    .legend { font-size: 11px; margin-top: 6px; color: #f472b6; display: flex; align-items: center; gap: 6px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f472b6; display: inline-block; }
+    .legend { font-size: 11px; margin-top: 6px; color: #cbd5e1; display: flex; flex-wrap: wrap; gap: 8px; }
+    .legend span { display: inline-flex; align-items: center; gap: 4px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    #inspector {
+      margin-top: 10px; padding: 8px; background: rgba(30, 41, 59, 0.75);
+      border-radius: 5px; border: 1px solid #334155; font-size: 11px; color: #e2e8f0; display: none;
+    }
   </style>
 </head>
 <body>
   <div id="ui">
-    <h3>Nebula Collapse (1 AU Scale)</h3>
+    <h3>Protoplanetary Disk (Fluid + Dust)</h3>
     
     <label>Initial Cloud Mass: <span id="massVal">1.50 M☉</span></label>
     <input id="initMass" type="range" min="0.5" max="4.0" step="0.25" value="1.5">
@@ -37,23 +42,29 @@
     <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.95</span></label>
     <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.95">
     
-    <label>Gas Pressure (Heat): <span id="pressVal">0.25</span></label>
-    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.25">
+    <label>Gas Pressure (Heat): <span id="pressVal">0.30</span></label>
+    <input id="pressure" type="range" min="0" max="1.5" step="0.05" value="0.30">
 
-    <label>Collapse Threshold: <span id="threshVal">65</span></label>
-    <input id="threshold" type="range" min="15" max="500" step="5" value="65">
+    <label>Gas Jeans Collapse: <span id="threshVal">0.08 M☉</span></label>
+    <input id="threshold" type="range" min="0.02" max="0.50" step="0.01" value="0.08">
 
-    <label>Time Speed (1x = 10s/yr): <span id="speedVal">1.0x</span></label>
-    <input id="speed" type="range" min="0" max="50" step="0.5" value="1">
+    <label>Time Speed (1x = 10s/yr): <span id="speedVal">2.0x</span></label>
+    <input id="speed" type="range" min="0" max="50" step="0.5" value="2">
 
     <div class="btn-row">
       <button id="pauseBtn" class="secondary">Pause</button>
-      <button id="resetBtn">Reset Cloud</button>
+      <button id="resetBtn">Reset Disk</button>
     </div>
     <div class="time-stat" id="timeStats">Elapsed: 0.00 Earth Years</div>
-    <div class="stats" id="stats">Gas: 4000 | Stars: 0 | Planets: 0</div>
-    <div class="stats" id="zoomStats">Zoom: 1.00x (10 px = 1 AU)</div>
-    <div class="legend"><span class="dot"></span> System Center of Mass</div>
+    <div class="stats" id="stats">Gas: 1.49 M☉ | Dust: 2000 M⊕</div>
+    <div class="stats" id="bodyStats">Stars: 0 | Gas Giants: 0 | Rocky: 0</div>
+    <div class="legend">
+      <span><i class="dot" style="background:#f472b6"></i>COM</span>
+      <span><i class="dot" style="background:#fef08a"></i>Star</span>
+      <span><i class="dot" style="background:#fb923c"></i>Gas Giant</span>
+      <span><i class="dot" style="background:#34d399"></i>Rocky</span>
+    </div>
+    <div id="inspector"></div>
   </div>
   <canvas id="sim"></canvas>
 
@@ -68,44 +79,86 @@ window.addEventListener('resize', () => {
   H = canvas.height = window.innerHeight;
 });
 
-// Exact Astronomical Units:
-// 1 AU = 10 px | 1 Earth Year = 600 steps (10s at 60fps at 1.0x speed)
-// G = 4 * pi^2 * (10 px/AU)^3 / (600 steps/yr)^2 = 0.109662 px^3 / (M_sun * step^2)
 const PX_PER_AU = 10.0;
 const STEPS_PER_YEAR = 600.0;
+const EARTH_MASS_IN_SOLAR = 1.0 / 332946.0;
 const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
 
-const GRID_SIZE = 48;
-const GAS_COUNT = 4000;
-const STAR_MASS_THRESHOLD = 0.35; // 0.35 Solar Masses
+const GRID_SIZE = 64;
+const GRID_SPAN = 80 * PX_PER_AU;
+const CELL_SIZE = GRID_SPAN / GRID_SIZE;
+const DUST_COUNT = 2000;
+const STAR_MASS_THRESHOLD = 0.08;
+const GAS_GIANT_THRESHOLD = 15 * EARTH_MASS_IN_SOLAR;
 
-let gas = [];
+let gasMass = new Float32Array(GRID_SIZE * GRID_SIZE);
+let gasVx = new Float32Array(GRID_SIZE * GRID_SIZE);
+let gasVy = new Float32Array(GRID_SIZE * GRID_SIZE);
+let nextGasMass = new Float32Array(GRID_SIZE * GRID_SIZE);
+let nextGasVx = new Float32Array(GRID_SIZE * GRID_SIZE);
+let nextGasVy = new Float32Array(GRID_SIZE * GRID_SIZE);
+
+const fluidCanvas = document.createElement('canvas');
+fluidCanvas.width = GRID_SIZE;
+fluidCanvas.height = GRID_SIZE;
+const fluidCtx = fluidCanvas.getContext('2d');
+const fluidImg = fluidCtx.createImageData(GRID_SIZE, GRID_SIZE);
+
+let dust = [];
 let bodies = [];
+let selectedBody = null;
 let elapsedYears = 0;
+let gridOrigin = { x: W / 2 - GRID_SPAN / 2, y: H / 2 - GRID_SPAN / 2 };
 let cam = { x: W / 2, y: H / 2, zoom: 1.0, targetZoom: 1.0 };
 let isPaused = false;
-
-const gasDensityGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
-const cellMass = new Float32Array(GRID_SIZE * GRID_SIZE);
-const cellComX = new Float32Array(GRID_SIZE * GRID_SIZE);
-const cellComY = new Float32Array(GRID_SIZE * GRID_SIZE);
-let activeCells = [];
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
   cam.targetZoom = Math.min(12.0, Math.max(0.25, cam.targetZoom * zoomFactor));
 }, { passive: false });
+
+canvas.addEventListener('click', (e) => {
+  const worldX = (e.clientX - W / 2) / cam.zoom + cam.x;
+  const worldY = (e.clientY - H / 2) / cam.zoom + cam.y;
+  let closest = null, bestDist = 20 / cam.zoom;
+  for (let b of bodies) {
+    const d = Math.hypot(b.x - worldX, b.y - worldY);
+    if (d < bestDist) {
+      bestDist = d;
+      closest = b;
+    }
+  }
+  selectedBody = closest;
+});
 function getSystemCOM() {
   let totalMass = 0, x = 0, y = 0, vx = 0, vy = 0;
-  for (let i = 0; i < gas.length; i++) {
-    const p = gas[i];
-    totalMass += p.mass;
-    x += p.x * p.mass;
-    y += p.y * p.mass;
-    vx += p.vx * p.mass;
-    vy += p.vy * p.mass;
+
+  for (let gy = 0; gy < GRID_SIZE; gy++) {
+    const cy = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      const idx = gy * GRID_SIZE + gx;
+      const m = gasMass[idx];
+      if (m > 0) {
+        const cx = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
+        totalMass += m;
+        x += cx * m;
+        y += cy * m;
+        vx += gasVx[idx] * m;
+        vy += gasVy[idx] * m;
+      }
+    }
   }
+
+  for (let i = 0; i < dust.length; i++) {
+    const d = dust[i];
+    totalMass += d.mass;
+    x += d.x * d.mass;
+    y += d.y * d.mass;
+    vx += d.vx * d.mass;
+    vy += d.vy * d.mass;
+  }
+
   for (let i = 0; i < bodies.length; i++) {
     const b = bodies[i];
     totalMass += b.mass;
@@ -114,69 +167,34 @@ function getSystemCOM() {
     vx += b.vx * b.mass;
     vy += b.vy * b.mass;
   }
-  if (totalMass === 0) return { x: W / 2, y: H / 2, vx: 0, vy: 0 };
-  return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass };
+
+  if (totalMass === 0) return { x: W / 2, y: H / 2, vx: 0, vy: 0, totalMass: 0 };
+  return { x: x / totalMass, y: y / totalMass, vx: vx / totalMass, vy: vy / totalMass, totalMass };
 }
 
-// Build spatial mass cells for fast, exact 3D Newtonian 1/r^2 gravity (no 2D grid mismatch!)
-function buildGravityCells(com) {
-  const gridSpan = 90 * PX_PER_AU; // 90 AU x 90 AU domain
-  const cellSize = gridSpan / GRID_SIZE;
-  const offsetX = com.x - gridSpan / 2;
-  const offsetY = com.y - gridSpan / 2;
-
-  gasDensityGrid.fill(0);
-  cellMass.fill(0);
-  cellComX.fill(0);
-  cellComY.fill(0);
-  activeCells.length = 0;
-
-  for (let i = 0; i < gas.length; i++) {
-    const p = gas[i];
-    const gx = Math.floor((p.x - offsetX) / cellSize);
-    const gy = Math.floor((p.y - offsetY) / cellSize);
-    if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
-      const idx = gy * GRID_SIZE + gx;
-      gasDensityGrid[idx] += p.mass;
-      cellMass[idx] += p.mass;
-      cellComX[idx] += p.x * p.mass;
-      cellComY[idx] += p.y * p.mass;
-    }
-  }
-
-  for (let idx = 0; idx < GRID_SIZE * GRID_SIZE; idx++) {
-    const m = cellMass[idx];
-    if (m > 0) {
-      activeCells.push({
-        x: cellComX[idx] / m,
-        y: cellComY[idx] / m,
-        mass: m
-      });
-    }
-  }
-
-  return { cellSize, offsetX, offsetY };
-}
-
-// Compute exact Newtonian 1/r^2 gravitational acceleration from all gas cells + solid bodies
-function computeNewtonianAccel(px, py, skipBodyIndex = -1) {
+function computeAccelAt(px, py, skipBodyIdx = -1) {
   let ax = 0, ay = 0;
-  const gasSoftSq = Math.pow(1.2 * PX_PER_AU, 2); // 1.2 AU softening for diffuse gas cells
+  const cellSoftSq = Math.pow(1.1 * PX_PER_AU, 2);
 
-  for (let c = 0; c < activeCells.length; c++) {
-    const cell = activeCells[c];
-    const dx = cell.x - px;
-    const dy = cell.y - py;
-    const distSq = dx * dx + dy * dy + gasSoftSq;
-    const invDist = 1.0 / Math.sqrt(distSq);
-    const f = G * cell.mass * invDist * invDist * invDist;
-    ax += dx * f;
-    ay += dy * f;
+  for (let gy = 0; gy < GRID_SIZE; gy++) {
+    const cy = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+    const dy = cy - py;
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      const m = gasMass[gy * GRID_SIZE + gx];
+      if (m <= 1e-8) continue;
+      const cx = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
+      const dx = cx - px;
+      const distSq = dx * dx + dy * dy + cellSoftSq;
+      const invDist = 1.0 / Math.sqrt(distSq);
+      const f = G * m * invDist * invDist * invDist;
+      ax += dx * f;
+      ay += dy * f;
+    }
   }
 
-  const bodySoftSq = Math.pow(0.35 * PX_PER_AU, 2); // 0.35 AU softening for stars/planets
+  const bodySoftSq = Math.pow(0.30 * PX_PER_AU, 2);
   for (let j = 0; j < bodies.length; j++) {
-    if (j === skipBodyIndex) continue;
+    if (j === skipBodyIdx) continue;
     const b = bodies[j];
     const dx = b.x - px;
     const dy = b.y - py;
@@ -191,181 +209,292 @@ function computeNewtonianAccel(px, py, skipBodyIndex = -1) {
 }
 
 function initSimulation() {
-  gas = [];
+  gasMass.fill(0);
+  gasVx.fill(0);
+  gasVy.fill(0);
+  dust = [];
   bodies = [];
+  selectedBody = null;
   elapsedYears = 0;
-  cam.x = W / 2;
-  cam.y = H / 2;
-  
-  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
-  const parcelMass = totalSolarMass / GAS_COUNT;
-  const spin = parseFloat(document.getElementById('spin').value);
-  const cx = W / 2, cy = H / 2;
-  const maxR = 30 * PX_PER_AU; // 30 AU protoplanetary disk radius
 
-  for (let i = 0; i < GAS_COUNT; i++) {
-    const r = (0.03 + Math.pow(Math.random(), 0.72) * 0.97) * maxR;
+  const cx = W / 2, cy = H / 2;
+  cam.x = cx;
+  cam.y = cy;
+  gridOrigin.x = cx - GRID_SPAN / 2;
+  gridOrigin.y = cy - GRID_SPAN / 2;
+
+  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
+  const dustTotalSolar = DUST_COUNT * EARTH_MASS_IN_SOLAR;
+  const gasTotalSolar = Math.max(0.1, totalSolarMass - dustTotalSolar);
+  const spin = parseFloat(document.getElementById('spin').value);
+  const maxR = 30 * PX_PER_AU;
+
+  let rawWeightSum = 0;
+  for (let gy = 0; gy < GRID_SIZE; gy++) {
+    const y = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      const x = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
+      const r = Math.hypot(x - cx, y - cy);
+      if (r >= 0.8 * PX_PER_AU && r <= maxR) {
+        const angle = Math.atan2(y - cy, x - cx);
+        const clump = 1.0 + 0.15 * Math.sin(angle * 2 + r * 0.03) + (Math.random() - 0.5) * 0.12;
+        const w = Math.pow(r / PX_PER_AU, -0.75) * Math.max(0.2, clump);
+        gasMass[gy * GRID_SIZE + gx] = w;
+        rawWeightSum += w;
+      }
+    }
+  }
+
+  for (let i = 0; i < gasMass.length; i++) {
+    gasMass[i] = (gasMass[i] / rawWeightSum) * gasTotalSolar;
+  }
+
+  for (let i = 0; i < DUST_COUNT; i++) {
+    const r = (0.04 + Math.pow(Math.random(), 0.75) * 0.96) * maxR;
     const angle = Math.random() * Math.PI * 2;
-    gas.push({
+    dust.push({
       x: cx + Math.cos(angle) * r,
       y: cy + Math.sin(angle) * r,
       vx: 0,
       vy: 0,
-      mass: parcelMass
+      mass: EARTH_MASS_IN_SOLAR
     });
   }
 
-  let com = getSystemCOM();
-  for (let p of gas) {
-    p.x -= (com.x - cx);
-    p.y -= (com.y - cy);
+  for (let gy = 0; gy < GRID_SIZE; gy++) {
+    const y = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      const idx = gy * GRID_SIZE + gx;
+      if (gasMass[idx] <= 0) continue;
+      const dx = (gridOrigin.x + (gx + 0.5) * CELL_SIZE) - cx;
+      const dy = y - cy;
+      const r = Math.hypot(dx, dy);
+      const { ax, ay } = computeAccelAt(cx + dx, cy + dy);
+      const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
+      const vCirc = Math.sqrt(r * gInward) * spin;
+      gasVx[idx] = (-dy / r) * vCirc;
+      gasVy[idx] = (dx / r) * vCirc;
+    }
   }
 
-  buildGravityCells({ x: cx, y: cy, vx: 0, vy: 0 });
-
-  // Assign exact Keplerian circular speed v = spin * sqrt(r * g_inward) from true 1/r^2 gravity
-  for (let p of gas) {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
+  for (let d of dust) {
+    const dx = d.x - cx;
+    const dy = d.y - cy;
     const r = Math.hypot(dx, dy);
-    const { ax, ay } = computeNewtonianAccel(p.x, p.y);
+    const { ax, ay } = computeAccelAt(d.x, d.y);
     const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
-
     const vCirc = Math.sqrt(r * gInward) * spin;
-    const tx = r > 0 ? -dy / r : 0;
-    const ty = r > 0 ? dx / r : 0;
-    p.vx = tx * vCirc + (Math.random() - 0.5) * 0.012;
-    p.vy = ty * vCirc + (Math.random() - 0.5) * 0.012;
-  }
-
-  com = getSystemCOM();
-  for (let p of gas) {
-    p.vx -= com.vx;
-    p.vy -= com.vy;
+    d.vx = (-dy / r) * vCirc + (Math.random() - 0.5) * 0.01;
+    d.vy = (dx / r) * vCirc + (Math.random() - 0.5) * 0.01;
   }
 }
 function stepPhysics(dt = 1.0) {
   if (dt <= 0) return;
-
   elapsedYears += dt / STEPS_PER_YEAR;
 
-  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
-  const parcelMass = totalSolarMass / GAS_COUNT;
   const pressureCoeff = parseFloat(document.getElementById('pressure').value);
-  const threshCount = parseInt(document.getElementById('threshold').value, 10);
-  const collapseMassThreshold = threshCount >= 500 ? Infinity : threshCount * parcelMass;
+  const threshRaw = parseFloat(document.getElementById('threshold').value);
+  const collapseThresh = threshRaw >= 0.50 ? Infinity : threshRaw;
   const com = getSystemCOM();
 
-  const { cellSize, offsetX, offsetY } = buildGravityCells(com);
+  gridOrigin.x = com.x - GRID_SPAN / 2;
+  gridOrigin.y = com.y - GRID_SPAN / 2;
 
-  // Jeans Collapse into Protoplanets / Protostars
-  if (collapseMassThreshold < Infinity) {
-    for (let y = 1; y < GRID_SIZE - 1; y++) {
-      for (let x = 1; x < GRID_SIZE - 1; x++) {
-        const idx = y * GRID_SIZE + x;
-        if (gasDensityGrid[idx] > collapseMassThreshold) {
-          let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
-          for (let i = gas.length - 1; i >= 0; i--) {
-            const p = gas[i];
-            const gx = Math.floor((p.x - offsetX) / cellSize);
-            const gy = Math.floor((p.y - offsetY) / cellSize);
-            if (gx === x && gy === y) {
-              sumX += p.x * p.mass;
-              sumY += p.y * p.mass;
-              sumVx += p.vx * p.mass;
-              sumVy += p.vy * p.mass;
-              totalM += p.mass;
-              gas.splice(i, 1);
-            }
-          }
-          if (totalM > 0) {
-            bodies.push({
-              x: sumX / totalM,
-              y: sumY / totalM,
-              vx: sumVx / totalM,
-              vy: sumVy / totalM,
-              mass: totalM
-            });
-          }
+  const drag = Math.pow(0.99996, dt);
+  const pressScale = pressureCoeff * 0.08;
+
+  for (let gy = 1; gy < GRID_SIZE - 1; gy++) {
+    const cy = gridOrigin.y + (gy + 0.5) * CELL_SIZE;
+    for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
+      const idx = gy * GRID_SIZE + gx;
+      const m = gasMass[idx];
+      if (m <= 1e-8) continue;
+
+      const cx = gridOrigin.x + (gx + 0.5) * CELL_SIZE;
+      let { ax, ay } = computeAccelAt(cx, cy);
+
+      const dMx = gasMass[idx + 1] - gasMass[idx - 1];
+      const dMy = gasMass[idx + GRID_SIZE] - gasMass[idx - GRID_SIZE];
+      ax += -(dMx / (m + 0.01)) * pressScale;
+      ay += -(dMy / (m + 0.01)) * pressScale;
+
+      gasVx[idx] = com.vx + (gasVx[idx] + ax * dt - com.vx) * drag;
+      gasVy[idx] = com.vy + (gasVy[idx] + ay * dt - com.vy) * drag;
+    }
+  }
+
+  nextGasMass.fill(0);
+  nextGasVx.fill(0);
+  nextGasVy.fill(0);
+
+  for (let gy = 0; gy < GRID_SIZE; gy++) {
+    for (let gx = 0; gx < GRID_SIZE; gx++) {
+      const idx = gy * GRID_SIZE + gx;
+      const m = gasMass[idx];
+      if (m <= 0) continue;
+
+      const vx = gasVx[idx];
+      const vy = gasVy[idx];
+      const newGx = gx + ((vx - com.vx) * dt) / CELL_SIZE;
+      const newGy = gy + ((vy - com.vy) * dt) / CELL_SIZE;
+
+      const ix = Math.floor(newGx);
+      const iy = Math.floor(newGy);
+      if (ix >= 0 && ix < GRID_SIZE - 1 && iy >= 0 && iy < GRID_SIZE - 1) {
+        const tx = newGx - ix;
+        const ty = newGy - iy;
+        const weights = [
+          (1 - tx) * (1 - ty),
+          tx * (1 - ty),
+          (1 - tx) * ty,
+          tx * ty
+        ];
+        const targets = [
+          iy * GRID_SIZE + ix,
+          iy * GRID_SIZE + ix + 1,
+          (iy + 1) * GRID_SIZE + ix,
+          (iy + 1) * GRID_SIZE + ix + 1
+        ];
+        for (let k = 0; k < 4; k++) {
+          const wm = m * weights[k];
+          const tIdx = targets[k];
+          nextGasMass[tIdx] += wm;
+          nextGasVx[tIdx] += vx * wm;
+          nextGasVy[tIdx] += vy * wm;
         }
       }
     }
   }
 
-  // Rebuild cells if sink collapse removed gas so mass is never double-counted
-  buildGravityCells(com);
+  for (let i = 0; i < GRID_SIZE * GRID_SIZE; i++) {
+    gasMass[i] = nextGasMass[i];
+    if (gasMass[i] > 1e-10) {
+      gasVx[i] = nextGasVx[i] / gasMass[i];
+      gasVy[i] = nextGasVy[i] / gasMass[i];
+    } else {
+      gasVx[i] = 0;
+      gasVy[i] = 0;
+    }
+  }
 
-  const drag = Math.pow(0.99996, dt);
-  const pressScale = (pressureCoeff * 0.0018) / parcelMass;
+  if (collapseThresh < Infinity) {
+    for (let gy = 1; gy < GRID_SIZE - 1; gy++) {
+      for (let gx = 1; gx < GRID_SIZE - 1; gx++) {
+        const idx = gy * GRID_SIZE + gx;
+        if (gasMass[idx] > collapseThresh) {
+          const m = gasMass[idx];
+          bodies.push({
+            x: gridOrigin.x + (gx + 0.5) * CELL_SIZE,
+            y: gridOrigin.y + (gy + 0.5) * CELL_SIZE,
+            vx: gasVx[idx],
+            vy: gasVy[idx],
+            mass: m
+          });
+          gasMass[idx] = 0;
+          gasVx[idx] = 0;
+          gasVy[idx] = 0;
+        }
+      }
+    }
+  }
+  const dustBin = new Int32Array(GRID_SIZE * GRID_SIZE).fill(-1);
 
-  // Update Gas Parcels
-  for (let i = gas.length - 1; i >= 0; i--) {
-    const p = gas[i];
-    let { ax, ay } = computeNewtonianAccel(p.x, p.y);
+  for (let i = dust.length - 1; i >= 0; i--) {
+    const d = dust[i];
+    const { ax, ay } = computeAccelAt(d.x, d.y);
+    d.vx += ax * dt;
+    d.vy += ay * dt;
 
-    // Outward thermal pressure gradient
-    const gx = Math.floor((p.x - offsetX) / cellSize);
-    const gy = Math.floor((p.y - offsetY) / cellSize);
-    if (gx > 0 && gx < GRID_SIZE - 1 && gy > 0 && gy < GRID_SIZE - 1 && pressScale > 0) {
+    const gx = Math.floor((d.x - gridOrigin.x) / CELL_SIZE);
+    const gy = Math.floor((d.y - gridOrigin.y) / CELL_SIZE);
+    if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
       const idx = gy * GRID_SIZE + gx;
-      ax += -(gasDensityGrid[idx + 1] - gasDensityGrid[idx - 1]) * pressScale;
-      ay += -(gasDensityGrid[idx + GRID_SIZE] - gasDensityGrid[idx - GRID_SIZE]) * pressScale;
+      const localGas = gasMass[idx];
+      if (localGas > 1e-5) {
+        const aeroDrag = Math.min(0.02, localGas * 0.4) * dt;
+        d.vx += (gasVx[idx] - d.vx) * aeroDrag;
+        d.vy += (gasVy[idx] - d.vy) * aeroDrag;
+      }
+
+      const otherIdx = dustBin[idx];
+      if (otherIdx !== -1 && otherIdx < dust.length) {
+        const o = dust[otherIdx];
+        if (Math.hypot(o.x - d.x, o.y - d.y) < 1.8) {
+          const totalM = d.mass + o.mass;
+          bodies.push({
+            x: (d.x * d.mass + o.x * o.mass) / totalM,
+            y: (d.y * d.mass + o.y * o.mass) / totalM,
+            vx: (d.vx * d.mass + o.vx * o.mass) / totalM,
+            vy: (d.vy * d.mass + o.vy * o.mass) / totalM,
+            mass: totalM
+          });
+          dust.splice(i, 1);
+          dust.splice(otherIdx, 1);
+          dustBin[idx] = -1;
+          continue;
+        }
+      } else {
+        dustBin[idx] = i;
+      }
     }
 
-    p.vx += ax * dt;
-    p.vy += ay * dt;
-
-    // Accretion onto stars/planets
     let accreted = false;
-    for (let j = 0; j < bodies.length; j++) {
-      const b = bodies[j];
-      const dx = b.x - p.x;
-      const dy = b.y - p.y;
-      const dist = Math.hypot(dx, dy);
-      const captureR = Math.max(2.5, Math.sqrt(b.mass / parcelMass) * 0.25);
-
+    for (let b of bodies) {
+      const dist = Math.hypot(b.x - d.x, b.y - d.y);
+      const captureR = Math.max(2.2, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.04);
       if (dist < captureR) {
-        b.vx = (b.vx * b.mass + p.vx * p.mass) / (b.mass + p.mass);
-        b.vy = (b.vy * b.mass + p.vy * p.mass) / (b.mass + p.mass);
-        b.mass += p.mass;
-        gas.splice(i, 1);
+        b.vx = (b.vx * b.mass + d.vx * d.mass) / (b.mass + d.mass);
+        b.vy = (b.vy * b.mass + d.vy * d.mass) / (b.mass + d.mass);
+        b.mass += d.mass;
+        dust.splice(i, 1);
         accreted = true;
         break;
       }
     }
 
     if (!accreted) {
-      p.vx = com.vx + (p.vx - com.vx) * drag;
-      p.vy = com.vy + (p.vy - com.vy) * drag;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
     }
   }
 
-  // Update Stars & Planets (using the EXACT SAME Newtonian 1/r^2 gravity!)
   for (let i = 0; i < bodies.length; i++) {
     const a = bodies[i];
-    const { ax, ay } = computeNewtonianAccel(a.x, a.y, i);
+    const { ax, ay } = computeAccelAt(a.x, a.y, i);
     a.vx += ax * dt;
     a.vy += ay * dt;
+
+    if (a.mass > 10 * EARTH_MASS_IN_SOLAR) {
+      const gx = Math.floor((a.x - gridOrigin.x) / CELL_SIZE);
+      const gy = Math.floor((a.y - gridOrigin.y) / CELL_SIZE);
+      if (gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE) {
+        const idx = gy * GRID_SIZE + gx;
+        const availGas = gasMass[idx];
+        if (availGas > 1e-7) {
+          const accreteRate = Math.min(availGas, a.mass * 0.0008 * dt);
+          a.vx = (a.vx * a.mass + gasVx[idx] * accreteRate) / (a.mass + accreteRate);
+          a.vy = (a.vy * a.mass + gasVy[idx] * accreteRate) / (a.mass + accreteRate);
+          a.mass += accreteRate;
+          gasMass[idx] -= accreteRate;
+        }
+      }
+    }
   }
 
-  // Body mergers
   for (let i = 0; i < bodies.length; i++) {
     for (let j = i + 1; j < bodies.length; j++) {
       const a = bodies[i], b = bodies[j];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.hypot(dx, dy);
-      const minR = (Math.sqrt(a.mass / parcelMass) + Math.sqrt(b.mass / parcelMass)) * 0.22;
-
-      if (dist < minR) {
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const rA = Math.max(1.8, Math.sqrt(a.mass / EARTH_MASS_IN_SOLAR) * 0.035);
+      const rB = Math.max(1.8, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.035);
+      if (dist < rA + rB) {
         const totalM = a.mass + b.mass;
         a.x = (a.x * a.mass + b.x * b.mass) / totalM;
         a.y = (a.y * a.mass + b.y * b.mass) / totalM;
         a.vx = (a.vx * a.mass + b.vx * b.mass) / totalM;
         a.vy = (a.vy * a.mass + b.vy * b.mass) / totalM;
         a.mass = totalM;
+        if (selectedBody === b) selectedBody = a;
         bodies.splice(j, 1);
         j--;
       }
@@ -380,14 +509,11 @@ function stepPhysics(dt = 1.0) {
 
 function render() {
   const com = getSystemCOM();
-  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
-  const parcelMass = totalSolarMass / GAS_COUNT;
-
   cam.x = com.x;
   cam.y = com.y;
   cam.zoom += (cam.targetZoom - cam.zoom) * 0.15;
 
-  ctx.fillStyle = 'rgba(7, 9, 19, 0.35)';
+  ctx.fillStyle = '#060811';
   ctx.fillRect(0, 0, W, H);
 
   ctx.save();
@@ -395,56 +521,82 @@ function render() {
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  let totalGasSolar = 0;
+  const imgData = fluidImg.data;
+  for (let i = 0; i < GRID_SIZE * GRID_SIZE; i++) {
+    const m = gasMass[i];
+    totalGasSolar += m;
+    const intensity = Math.min(1.0, Math.sqrt(m * 180));
+    const p = i * 4;
+    imgData[p] = Math.floor(30 * intensity + 140 * Math.pow(intensity, 3));
+    imgData[p + 1] = Math.floor(150 * intensity + 105 * Math.pow(intensity, 2));
+    imgData[p + 2] = Math.floor(255 * intensity);
+    imgData[p + 3] = Math.floor(210 * intensity);
+  }
+  fluidCtx.putImageData(fluidImg, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(fluidCanvas, gridOrigin.x, gridOrigin.y, GRID_SPAN, GRID_SPAN);
+
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
-  
   ctx.beginPath();
   ctx.arc(com.x, com.y, 1 * PX_PER_AU, 0, Math.PI * 2);
   ctx.stroke();
-
   ctx.beginPath();
   ctx.arc(com.x, com.y, 10 * PX_PER_AU, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
   ctx.font = `${10 / cam.zoom}px system-ui, sans-serif`;
   ctx.fillText('1 AU', com.x + 1 * PX_PER_AU + 3 / cam.zoom, com.y);
   ctx.fillText('10 AU', com.x + 10 * PX_PER_AU + 3 / cam.zoom, com.y);
 
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
-  const pSize = Math.max(1.2, 2 / Math.sqrt(cam.zoom));
-  for (let i = 0; i < gas.length; i++) {
-    ctx.fillRect(gas[i].x, gas[i].y, pSize, pSize);
+  ctx.fillStyle = 'rgba(167, 243, 208, 0.55)';
+  const dSize = Math.max(1.0, 1.4 / Math.sqrt(cam.zoom));
+  for (let i = 0; i < dust.length; i++) {
+    ctx.fillRect(dust[i].x, dust[i].y, dSize, dSize);
   }
-  ctx.globalCompositeOperation = 'source-over';
 
-  let starCount = 0, planetCount = 0;
+  let starCount = 0, giantCount = 0, rockyCount = 0;
   for (let b of bodies) {
     const isStar = b.mass >= STAR_MASS_THRESHOLD;
-    if (isStar) starCount++; else planetCount++;
+    const isGiant = !isStar && b.mass >= GAS_GIANT_THRESHOLD;
+    if (isStar) starCount++;
+    else if (isGiant) giantCount++;
+    else rockyCount++;
 
-    const radius = Math.max(2.0 / cam.zoom, Math.sqrt(b.mass / parcelMass) * 0.28);
+    const earthMasses = b.mass / EARTH_MASS_IN_SOLAR;
+    const radius = Math.max(2.0 / cam.zoom, Math.min(26, Math.sqrt(earthMasses) * 0.045));
+
     ctx.beginPath();
     ctx.arc(b.x, b.y, radius, 0, Math.PI * 2);
-
     if (isStar) {
       ctx.fillStyle = '#fef08a';
       ctx.shadowColor = '#f59e0b';
-      ctx.shadowBlur = 22;
+      ctx.shadowBlur = 24;
+    } else if (isGiant) {
+      ctx.fillStyle = '#fb923c';
+      ctx.shadowBlur = 0;
     } else {
-      ctx.fillStyle = b.mass > 0.02 ? '#fb923c' : '#34d399';
+      ctx.fillStyle = '#34d399';
       ctx.shadowBlur = 0;
     }
     ctx.fill();
     ctx.shadowBlur = 0;
+
+    if (b === selectedBody) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5 / cam.zoom;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, radius + 4 / cam.zoom, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 
-  const comRadius = 4.0 / cam.zoom;
   ctx.beginPath();
-  ctx.arc(com.x, com.y, comRadius, 0, Math.PI * 2);
+  ctx.arc(com.x, com.y, 3.8 / cam.zoom, 0, Math.PI * 2);
   ctx.fillStyle = '#f472b6';
   ctx.shadowColor = '#ec4899';
   ctx.shadowBlur = 10;
@@ -453,12 +605,22 @@ function render() {
 
   ctx.restore();
 
-  document.getElementById('timeStats').textContent = 
-    `Elapsed: ${elapsedYears.toFixed(2)} Earth Years`;
-  document.getElementById('stats').textContent = 
-    `Gas: ${gas.length} | Stars: ${starCount} | Planets: ${planetCount}`;
-  document.getElementById('zoomStats').textContent = 
-    `Zoom: ${cam.zoom.toFixed(2)}x (10 px = 1 AU)`;
+  document.getElementById('timeStats').textContent = `Elapsed: ${elapsedYears.toFixed(2)} Earth Years`;
+  document.getElementById('stats').textContent = `Gas Fluid: ${totalGasSolar.toFixed(2)} M☉ | Dust: ${dust.length} M⊕`;
+  document.getElementById('bodyStats').textContent = `Stars: ${starCount} | Gas Giants: ${giantCount} | Rocky: ${rockyCount}`;
+
+  const insp = document.getElementById('inspector');
+  if (selectedBody && bodies.includes(selectedBody)) {
+    const distAU = Math.hypot(selectedBody.x - com.x, selectedBody.y - com.y) / PX_PER_AU;
+    const earthM = selectedBody.mass / EARTH_MASS_IN_SOLAR;
+    const type = selectedBody.mass >= STAR_MASS_THRESHOLD ? 'Star' : (earthM >= 15 ? 'Gas Giant' : 'Rocky Planet');
+    const massStr = selectedBody.mass >= 0.05 ? `${selectedBody.mass.toFixed(3)} M☉` : `${earthM.toFixed(1)} M⊕`;
+    const periodYr = Math.sqrt(Math.pow(Math.max(0.1, distAU), 3) / Math.max(0.1, com.totalMass));
+    insp.style.display = 'block';
+    insp.innerHTML = `<strong>Selected ${type}</strong><br>Mass: ${massStr}<br>Orbit Radius: ${distAU.toFixed(2)} AU<br>Est. Period: ${periodYr.toFixed(2)} yrs`;
+  } else {
+    insp.style.display = 'none';
+  }
 }
 
 function loop() {
@@ -480,30 +642,24 @@ function loop() {
 document.getElementById('initMass').addEventListener('input', (e) => {
   document.getElementById('massVal').textContent = parseFloat(e.target.value).toFixed(2) + ' M☉';
 });
-
 document.getElementById('spin').addEventListener('input', (e) => {
   document.getElementById('spinVal').textContent = parseFloat(e.target.value).toFixed(2);
 });
-
 document.getElementById('pressure').addEventListener('input', (e) => {
   document.getElementById('pressVal').textContent = parseFloat(e.target.value).toFixed(2);
 });
-
 document.getElementById('threshold').addEventListener('input', (e) => {
-  const val = parseInt(e.target.value, 10);
-  document.getElementById('threshVal').textContent = val >= 500 ? 'No Collapse (∞)' : val;
+  const val = parseFloat(e.target.value);
+  document.getElementById('threshVal').textContent = val >= 0.50 ? 'No Collapse (∞)' : val.toFixed(2) + ' M☉';
 });
-
 document.getElementById('speed').addEventListener('input', (e) => {
   document.getElementById('speedVal').textContent = parseFloat(e.target.value).toFixed(1) + 'x';
 });
-
 const pauseBtn = document.getElementById('pauseBtn');
 pauseBtn.addEventListener('click', () => {
   isPaused = !isPaused;
   pauseBtn.textContent = isPaused ? 'Resume' : 'Pause';
 });
-
 document.getElementById('resetBtn').addEventListener('click', initSimulation);
 
 initSimulation();
