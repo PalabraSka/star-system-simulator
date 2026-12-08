@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>2D Star & Planet Formation Toy</title>
+  <title>2D Star & Planet Formation Toy (AU / Year Scale)</title>
   <style>
     body { margin: 0; background: #070913; color: #e0e6ed; font-family: system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; }
     #ui {
       position: absolute; top: 15px; left: 15px; background: rgba(15, 20, 35, 0.88);
-      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 260px;
+      padding: 15px; border-radius: 8px; border: 1px solid #283552; width: 270px;
     }
     h3 { margin: 0 0 8px 0; font-size: 16px; color: #7dd3fc; }
     label { display: block; font-size: 12px; margin-top: 8px; }
@@ -21,17 +21,18 @@
     button:hover { background: #1d4ed8; }
     button.secondary { background: #334155; }
     button.secondary:hover { background: #475569; }
-    .stats { font-size: 12px; margin-top: 10px; color: #94a3b8; line-height: 1.5; }
+    .stats { font-size: 12px; margin-top: 8px; color: #94a3b8; line-height: 1.5; }
+    .time-stat { font-size: 13px; margin-top: 8px; color: #38bdf8; font-weight: 600; }
     .legend { font-size: 11px; margin-top: 6px; color: #f472b6; display: flex; align-items: center; gap: 6px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #f472b6; display: inline-block; }
   </style>
 </head>
 <body>
   <div id="ui">
-    <h3>Nebula Collapse Toy</h3>
+    <h3>Nebula Collapse (1 AU Scale)</h3>
     
-    <label>Initial Mass (Gas Parcels): <span id="massVal">4000</span></label>
-    <input id="initMass" type="range" min="1000" max="8000" step="500" value="4000">
+    <label>Initial Cloud Mass: <span id="massVal">1.50 M☉</span></label>
+    <input id="initMass" type="range" min="0.5" max="4.0" step="0.25" value="1.5">
 
     <label>Initial Cloud Spin (v / v_circ): <span id="spinVal">0.96</span></label>
     <input id="spin" type="range" min="0" max="1.2" step="0.02" value="0.96">
@@ -42,16 +43,17 @@
     <label>Collapse Threshold: <span id="threshVal">65</span></label>
     <input id="threshold" type="range" min="15" max="500" step="5" value="65">
 
-    <label>Simulation Speed: <span id="speedVal">1.00x</span></label>
-    <input id="speed" type="range" min="0" max="5" step="0.25" value="1">
+    <label>Time Speed (1x = 10s/yr): <span id="speedVal">1.0x</span></label>
+    <input id="speed" type="range" min="0" max="50" step="0.5" value="1">
 
     <div class="btn-row">
       <button id="pauseBtn" class="secondary">Pause</button>
       <button id="resetBtn">Reset Cloud</button>
     </div>
+    <div class="time-stat" id="timeStats">Elapsed: 0.00 Earth Years</div>
     <div class="stats" id="stats">Gas: 4000 | Stars: 0 | Planets: 0</div>
-    <div class="stats" id="zoomStats">Zoom: 1.00x (Scroll to zoom)</div>
-    <div class="legend"><span class="dot"></span> System Center of Mass (Camera Anchor)</div>
+    <div class="stats" id="zoomStats">Zoom: 1.00x (10 px = 1 AU)</div>
+    <div class="legend"><span class="dot"></span> System Center of Mass</div>
   </div>
   <canvas id="sim"></canvas>
 
@@ -66,12 +68,17 @@ window.addEventListener('resize', () => {
   H = canvas.height = window.innerHeight;
 });
 
+const PX_PER_AU = 10.0;
+const STEPS_PER_YEAR = 600.0;
+const G = (4 * Math.PI * Math.PI * Math.pow(PX_PER_AU, 3)) / Math.pow(STEPS_PER_YEAR, 2);
+
 const GRID_SIZE = 64;
-const G = 0.35;
-const STAR_MASS_THRESHOLD = 900;
+const GAS_COUNT = 4000;
+const STAR_MASS_THRESHOLD = 0.35;
 
 let gas = [];
 let bodies = [];
+let elapsedYears = 0;
 let cam = { x: W / 2, y: H / 2, zoom: 1.0, targetZoom: 1.0 };
 let isPaused = false;
 
@@ -81,10 +88,9 @@ const potGrid = new Float32Array(GRID_SIZE * GRID_SIZE);
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
-  cam.targetZoom = Math.min(5.0, Math.max(0.2, cam.targetZoom * zoomFactor));
+  const zoomFactor = e.deltaY < 0 ? 1.15 : 0.87;
+  cam.targetZoom = Math.min(12.0, Math.max(0.25, cam.targetZoom * zoomFactor));
 }, { passive: false });
-
 function getSystemCOM() {
   let totalMass = 0, x = 0, y = 0, vx = 0, vy = 0;
   for (let i = 0; i < gas.length; i++) {
@@ -124,7 +130,7 @@ function depositMassCIC(grid, x, y, mass, offsetX, offsetY, cellSize) {
 }
 
 function solveGrid(com, iterations) {
-  const gridSpan = Math.max(W, H) * 2.0;
+  const gridSpan = 80 * PX_PER_AU;
   const cellSize = gridSpan / GRID_SIZE;
   const offsetX = com.x - gridSpan / 2;
   const offsetY = com.y - gridSpan / 2;
@@ -143,7 +149,7 @@ function solveGrid(com, iterations) {
     depositMassCIC(totalDensityGrid, b.x, b.y, b.mass, offsetX, offsetY, cellSize);
   }
 
-  const sourceScale = 2.0 * Math.PI * G;
+  const sourceScale = (2.0 * Math.PI * G) / (12 * PX_PER_AU);
   for (let iter = 0; iter < iterations; iter++) {
     for (let y = 1; y < GRID_SIZE - 1; y++) {
       for (let x = 1; x < GRID_SIZE - 1; x++) {
@@ -160,7 +166,7 @@ function solveGrid(com, iterations) {
   return { gridSpan, cellSize, offsetX, offsetY };
 }
 
-function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff) {
+function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff, parcelMass) {
   const fx = (px - offsetX) / cellSize - 0.5;
   const fy = (py - offsetY) / cellSize - 0.5;
   const gx = Math.floor(fx);
@@ -193,8 +199,8 @@ function sampleAccel(px, py, offsetX, offsetY, cellSize, pressureCoeff) {
   const gravY = (gy00 * (1 - tx) + gy10 * tx) * (1 - ty) + (gy01 * (1 - tx) + gy11 * tx) * ty;
 
   let pressX = 0, pressY = 0;
-  if (pressureCoeff > 0) {
-    const pressScale = pressureCoeff * 0.015;
+  if (pressureCoeff > 0 && parcelMass > 0) {
+    const pressScale = (pressureCoeff * 0.0025) / parcelMass;
     pressX = -(gasDensityGrid[i00 + 1] - gasDensityGrid[i00 - 1]) * pressScale;
     pressY = -(gasDensityGrid[i00 + GRID_SIZE] - gasDensityGrid[i00 - GRID_SIZE]) * pressScale;
   }
@@ -206,23 +212,25 @@ function initSimulation() {
   gas = [];
   bodies = [];
   potGrid.fill(0);
+  elapsedYears = 0;
   cam.x = W / 2;
   cam.y = H / 2;
   
-  const gasCount = parseInt(document.getElementById('initMass').value, 10);
+  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
+  const parcelMass = totalSolarMass / GAS_COUNT;
   const spin = parseFloat(document.getElementById('spin').value);
   const cx = W / 2, cy = H / 2;
-  const maxR = Math.min(W, H) * 0.30;
+  const maxR = 30 * PX_PER_AU;
 
-  for (let i = 0; i < gasCount; i++) {
-    const r = (0.06 + Math.pow(Math.random(), 0.72) * 0.94) * maxR;
+  for (let i = 0; i < GAS_COUNT; i++) {
+    const r = (0.025 + Math.pow(Math.random(), 0.72) * 0.975) * maxR;
     const angle = Math.random() * Math.PI * 2;
     gas.push({
       x: cx + Math.cos(angle) * r,
       y: cy + Math.sin(angle) * r,
       vx: 0,
       vy: 0,
-      mass: 1
+      mass: parcelMass
     });
   }
 
@@ -239,14 +247,14 @@ function initSimulation() {
     const dx = p.x - cx;
     const dy = p.y - cy;
     const r = Math.hypot(dx, dy);
-    const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, 0);
+    const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, 0, parcelMass);
     const gInward = r > 1 ? Math.max(0, -(ax * dx + ay * dy) / r) : 0;
 
     const vCirc = Math.sqrt(r * gInward) * spin;
     const tx = r > 0 ? -dy / r : 0;
     const ty = r > 0 ? dx / r : 0;
-    p.vx = tx * vCirc + (Math.random() - 0.5) * 0.04;
-    p.vy = ty * vCirc + (Math.random() - 0.5) * 0.04;
+    p.vx = tx * vCirc + (Math.random() - 0.5) * 0.015;
+    p.vy = ty * vCirc + (Math.random() - 0.5) * 0.015;
   }
 
   com = getSystemCOM();
@@ -258,18 +266,22 @@ function initSimulation() {
 function stepPhysics(dt = 1.0) {
   if (dt <= 0) return;
 
+  elapsedYears += dt / STEPS_PER_YEAR;
+
+  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
+  const parcelMass = totalSolarMass / GAS_COUNT;
   const pressureCoeff = parseFloat(document.getElementById('pressure').value);
-  const threshRaw = parseInt(document.getElementById('threshold').value, 10);
-  const collapseThreshold = threshRaw >= 500 ? Infinity : threshRaw;
+  const threshCount = parseInt(document.getElementById('threshold').value, 10);
+  const collapseMassThreshold = threshCount >= 500 ? Infinity : threshCount * parcelMass;
   const com = getSystemCOM();
 
   const { cellSize, offsetX, offsetY } = solveGrid(com, 45);
 
-  if (collapseThreshold < Infinity) {
+  if (collapseMassThreshold < Infinity) {
     for (let y = 2; y < GRID_SIZE - 2; y++) {
       for (let x = 2; x < GRID_SIZE - 2; x++) {
         const idx = y * GRID_SIZE + x;
-        if (gasDensityGrid[idx] > collapseThreshold) {
+        if (gasDensityGrid[idx] > collapseMassThreshold) {
           let sumX = 0, sumY = 0, sumVx = 0, sumVy = 0, totalM = 0;
           for (let i = gas.length - 1; i >= 0; i--) {
             const p = gas[i];
@@ -298,11 +310,11 @@ function stepPhysics(dt = 1.0) {
     }
   }
 
-  const drag = Math.pow(0.99975, dt);
+  const drag = Math.pow(0.99995, dt);
 
   for (let i = gas.length - 1; i >= 0; i--) {
     const p = gas[i];
-    const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, pressureCoeff);
+    const { ax, ay } = sampleAccel(p.x, p.y, offsetX, offsetY, cellSize, pressureCoeff, parcelMass);
 
     p.vx += ax * dt;
     p.vy += ay * dt;
@@ -312,9 +324,9 @@ function stepPhysics(dt = 1.0) {
       const b = bodies[j];
       const dx = b.x - p.x;
       const dy = b.y - p.y;
-      const distSq = dx * dx + dy * dy + 36;
+      const distSq = dx * dx + dy * dy + 9;
       const dist = Math.sqrt(distSq);
-      const captureR = Math.max(4, Math.sqrt(b.mass) * 0.35);
+      const captureR = Math.max(2.5, Math.sqrt(b.mass / parcelMass) * 0.25);
 
       if (dist < captureR) {
         b.vx = (b.vx * b.mass + p.vx * p.mass) / (b.mass + p.mass);
@@ -325,12 +337,9 @@ function stepPhysics(dt = 1.0) {
         break;
       }
 
-      if (dist < cellSize * 1.5) {
-        const taper = 1 - dist / (cellSize * 1.5);
-        const f = (G * b.mass * taper * 0.5) / distSq;
-        p.vx += (dx / dist) * f * dt;
-        p.vy += (dy / dist) * f * dt;
-      }
+      const f = (G * b.mass) / distSq;
+      p.vx += (dx / dist) * f * dt;
+      p.vy += (dy / dist) * f * dt;
     }
 
     if (!accreted) {
@@ -343,7 +352,7 @@ function stepPhysics(dt = 1.0) {
 
   for (let i = 0; i < bodies.length; i++) {
     const a = bodies[i];
-    const { ax, ay } = sampleAccel(a.x, a.y, offsetX, offsetY, cellSize, 0);
+    const { ax, ay } = sampleAccel(a.x, a.y, offsetX, offsetY, cellSize, 0, 0);
     a.vx += ax * dt;
     a.vy += ay * dt;
 
@@ -351,9 +360,9 @@ function stepPhysics(dt = 1.0) {
       const b = bodies[j];
       const dx = b.x - a.x;
       const dy = b.y - a.y;
-      const distSq = dx * dx + dy * dy + 25;
+      const distSq = dx * dx + dy * dy + 9;
       const dist = Math.sqrt(distSq);
-      const minR = (Math.sqrt(a.mass) + Math.sqrt(b.mass)) * 0.30;
+      const minR = (Math.sqrt(a.mass / parcelMass) + Math.sqrt(b.mass / parcelMass)) * 0.22;
 
       if (dist < minR) {
         const totalM = a.mass + b.mass;
@@ -367,16 +376,13 @@ function stepPhysics(dt = 1.0) {
         continue;
       }
 
-      if (dist < cellSize * 2.0) {
-        const taper = 1 - dist / (cellSize * 2.0);
-        const f = (G * a.mass * b.mass * taper * 0.6) / distSq;
-        const fx = (dx / dist) * f * dt;
-        const fy = (dy / dist) * f * dt;
-        a.vx += fx / a.mass;
-        a.vy += fy / a.mass;
-        b.vx -= fx / b.mass;
-        b.vy -= fy / b.mass;
-      }
+      const f = (G * a.mass * b.mass) / distSq;
+      const fx = (dx / dist) * f * dt;
+      const fy = (dy / dist) * f * dt;
+      a.vx += fx / a.mass;
+      a.vy += fy / a.mass;
+      b.vx -= fx / b.mass;
+      b.vy -= fy / b.mass;
     }
   }
 
@@ -388,8 +394,9 @@ function stepPhysics(dt = 1.0) {
 
 function render() {
   const com = getSystemCOM();
+  const totalSolarMass = parseFloat(document.getElementById('initMass').value);
+  const parcelMass = totalSolarMass / GAS_COUNT;
 
-  // Hard-anchor camera to the overall system Center of Mass (pinned at screen center)
   cam.x = com.x;
   cam.y = com.y;
   cam.zoom += (cam.targetZoom - cam.zoom) * 0.15;
@@ -402,10 +409,29 @@ function render() {
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  ctx.lineWidth = 1 / cam.zoom;
+  ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
+  
+  ctx.beginPath();
+  ctx.arc(com.x, com.y, 1 * PX_PER_AU, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(com.x, com.y, 10 * PX_PER_AU, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.font = `${10 / cam.zoom}px system-ui, sans-serif`;
+  ctx.fillText('1 AU', com.x + 1 * PX_PER_AU + 3 / cam.zoom, com.y);
+  ctx.fillText('10 AU', com.x + 10 * PX_PER_AU + 3 / cam.zoom, com.y);
+
   ctx.globalCompositeOperation = 'lighter';
   ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+  const pSize = Math.max(1.2, 2 / Math.sqrt(cam.zoom));
   for (let i = 0; i < gas.length; i++) {
-    ctx.fillRect(gas[i].x, gas[i].y, 2, 2);
+    ctx.fillRect(gas[i].x, gas[i].y, pSize, pSize);
   }
   ctx.globalCompositeOperation = 'source-over';
 
@@ -414,7 +440,7 @@ function render() {
     const isStar = b.mass >= STAR_MASS_THRESHOLD;
     if (isStar) starCount++; else planetCount++;
 
-    const radius = Math.max(2.5, Math.sqrt(b.mass) * 0.35);
+    const radius = Math.max(2.0 / cam.zoom, Math.sqrt(b.mass / parcelMass) * 0.28);
     ctx.beginPath();
     ctx.arc(b.x, b.y, radius, 0, Math.PI * 2);
 
@@ -423,14 +449,14 @@ function render() {
       ctx.shadowColor = '#f59e0b';
       ctx.shadowBlur = 22;
     } else {
-      ctx.fillStyle = b.mass > 120 ? '#fb923c' : '#34d399';
+      ctx.fillStyle = b.mass > 0.02 ? '#fb923c' : '#34d399';
       ctx.shadowBlur = 0;
     }
     ctx.fill();
     ctx.shadowBlur = 0;
   }
 
-  const comRadius = 4.5 / cam.zoom;
+  const comRadius = 4.0 / cam.zoom;
   ctx.beginPath();
   ctx.arc(com.x, com.y, comRadius, 0, Math.PI * 2);
   ctx.fillStyle = '#f472b6';
@@ -441,19 +467,22 @@ function render() {
 
   ctx.restore();
 
+  document.getElementById('timeStats').textContent = 
+    `Elapsed: ${elapsedYears.toFixed(2)} Earth Years`;
   document.getElementById('stats').textContent = 
     `Gas: ${gas.length} | Stars: ${starCount} | Planets: ${planetCount}`;
   document.getElementById('zoomStats').textContent = 
-    `Zoom: ${cam.zoom.toFixed(2)}x (Scroll to zoom)`;
+    `Zoom: ${cam.zoom.toFixed(2)}x (10 px = 1 AU)`;
 }
 
 function loop() {
   if (!isPaused) {
     const simSpeed = parseFloat(document.getElementById('speed').value);
     if (simSpeed > 0) {
-      const baseSteps = Math.max(2, Math.ceil(simSpeed * 2.5));
-      const dt = simSpeed / baseSteps;
-      for (let s = 0; s < baseSteps; s++) {
+      const targetSteps = simSpeed * 10;
+      const subSteps = Math.min(30, Math.max(1, Math.ceil(simSpeed)));
+      const dt = targetSteps / subSteps;
+      for (let s = 0; s < subSteps; s++) {
         stepPhysics(dt);
       }
     }
@@ -463,7 +492,7 @@ function loop() {
 }
 
 document.getElementById('initMass').addEventListener('input', (e) => {
-  document.getElementById('massVal').textContent = e.target.value;
+  document.getElementById('massVal').textContent = parseFloat(e.target.value).toFixed(2) + ' M☉';
 });
 
 document.getElementById('spin').addEventListener('input', (e) => {
@@ -480,7 +509,7 @@ document.getElementById('threshold').addEventListener('input', (e) => {
 });
 
 document.getElementById('speed').addEventListener('input', (e) => {
-  document.getElementById('speedVal').textContent = parseFloat(e.target.value).toFixed(2) + 'x';
+  document.getElementById('speedVal').textContent = parseFloat(e.target.value).toFixed(1) + 'x';
 });
 
 const pauseBtn = document.getElementById('pauseBtn');
