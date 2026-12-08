@@ -375,7 +375,6 @@ function stepPhysics(dt = 1.0) {
 
   // Symplectic Velocity-Verlet Step 1
   const halfDt = 0.5 * dt;
-  // Gentle core infall drag only on inner gas so the central star grows while outer disk stays circular
   const innerInfall = Math.pow(0.999985, dt);
 
   for (let g of gas) {
@@ -421,39 +420,47 @@ function stepPhysics(dt = 1.0) {
     for (let b of bodies) {
       if (!b.trail) b.trail = [];
       b.trail.push({ x: b.x, y: b.y });
-      if (b.trail.length > 90) b.trail.shift();
+      if (b.trail.length > 110) b.trail.shift();
     }
   }
 
-  // Gas Accretion onto Central Star & Outer Gas Giant Cores (> 15 Earth Masses beyond 10 AU)
+  // Smooth Gas Accretion:
+  // - Central star absorbs inner gas blobs
+  // - Outer Gas Giants (> 15 M_earth beyond Snow Line) smoothly SIP tiny 0.25 M_earth increments up to 350 M_earth (~1 Jupiter)
+  const MAX_PLANET_MASS = 350 * EARTH_MASS_IN_SOLAR;
   for (let i = gas.length - 1; i >= 0; i--) {
     const g = gas[i];
     for (let b of bodies) {
       const dist = Math.hypot(b.x - g.x, b.y - g.y);
       const bOrbitAU = Math.hypot(b.x - com.x, b.y - com.y) / PX_PER_AU;
-      let captureR = 0;
 
       if (b.mass >= STAR_MASS_THRESHOLD) {
-        captureR = Math.max(2.5, Math.sqrt(b.mass) * 3.0);
-      } else if (b.mass >= GAS_GIANT_THRESHOLD && bOrbitAU >= SNOW_LINE_AU * 0.7) {
-        captureR = Math.max(3.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.16);
-      }
-
-      if (captureR > 0 && dist < captureR) {
-        b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
-        b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
-        b.mass += g.mass;
-        gas.splice(i, 1);
-        break;
+        const captureR = Math.max(2.5, Math.sqrt(b.mass) * 3.0);
+        if (dist < captureR) {
+          b.vx = (b.vx * b.mass + g.vx * g.mass) / (b.mass + g.mass);
+          b.vy = (b.vy * b.mass + g.vy * g.mass) / (b.mass + g.mass);
+          b.mass += g.mass;
+          gas.splice(i, 1);
+          break;
+        }
+      } else if (b.mass >= GAS_GIANT_THRESHOLD && b.mass < MAX_PLANET_MASS && bOrbitAU >= SNOW_LINE_AU * 0.75) {
+        const sipR = 3.5 * PX_PER_AU;
+        if (dist < sipR && g.mass > 1e-7) {
+          const sipMass = Math.min(g.mass, 0.25 * EARTH_MASS_IN_SOLAR * dt, MAX_PLANET_MASS - b.mass);
+          b.vx = (b.vx * b.mass + g.vx * sipMass) / (b.mass + sipMass);
+          b.vy = (b.vy * b.mass + g.vy * sipMass) / (b.mass + sipMass);
+          b.mass += sipMass;
+          g.mass -= sipMass;
+          if (g.mass <= 1e-7) gas.splice(i, 1);
+          break;
+        }
       }
     }
   }
 
-  // Concentric Annulus Dust Sweeping: planets sweep dust along their orbital layer!
+  // Concentric Annulus Dust Sweeping: planets sweep 1 M_earth dust grains along their orbital lane
   for (let i = dust.length - 1; i >= 0; i--) {
     const d = dust[i];
-    const dR = Math.hypot(d.x - com.x, d.y - com.y);
-
     for (let b of bodies) {
       if (b.mass >= STAR_MASS_THRESHOLD) {
         if (Math.hypot(b.x - d.x, b.y - d.y) < 2.2) {
@@ -463,8 +470,7 @@ function stepPhysics(dt = 1.0) {
           dust.splice(i, 1);
           break;
         }
-      } else {
-        // Planet Hill feeding zone: sweeps dust within close physical proximity + slight orbital-ring resonance
+      } else if (b.mass < MAX_PLANET_MASS) {
         const dist = Math.hypot(b.x - d.x, b.y - d.y);
         const feedingR = Math.max(4.5, Math.sqrt(b.mass / EARTH_MASS_IN_SOLAR) * 0.45);
         if (dist < feedingR) {
@@ -529,11 +535,10 @@ function stepPhysics(dt = 1.0) {
           mass: totalM,
           trail: []
         });
-        computeAllAccelerations(com, pressureCoeff);
       }
     }
   }
-  // Layered Concentric Planet Formation: nucleates 1 planet per distinct orbital ring (spaced >= 5 AU apart)
+  // Kick-Free Layered Concentric Planet Formation (no mid-step acceleration jump!)
   const hasStar = bodies.some(b => b.mass >= STAR_MASS_THRESHOLD);
   if (hasStar && bodies.length < 9 && dust.length >= 2) {
     const originX = com.x - GRID_SPAN / 2;
@@ -562,7 +567,6 @@ function stepPhysics(dt = 1.0) {
             const my = (a.y + b.y) * 0.5;
             const orbitR = Math.hypot(mx - com.x, my - com.y);
 
-            // Enforce concentric orbital layer separation (>= 4.5 AU radial spacing from existing bodies!)
             let layerOccupied = false;
             for (let body of bodies) {
               const bodyOrbitR = Math.hypot(body.x - com.x, body.y - com.y);
@@ -579,8 +583,8 @@ function stepPhysics(dt = 1.0) {
               y: my,
               vx: (a.vx * a.mass + b.vx * b.mass) / totalM,
               vy: (a.vy * a.mass + b.vy * b.mass) / totalM,
-              ax: 0,
-              ay: 0,
+              ax: (a.ax + b.ax) * 0.5,
+              ay: (a.ay + b.ay) * 0.5,
               mass: totalM,
               trail: []
             });
@@ -589,7 +593,6 @@ function stepPhysics(dt = 1.0) {
             const lo = Math.min(i, j);
             dust.splice(hi, 1);
             dust.splice(lo, 1);
-            computeAllAccelerations(com, pressureCoeff);
             nucleated = true;
             break;
           }
@@ -613,7 +616,6 @@ function render() {
   ctx.scale(cam.zoom, cam.zoom);
   ctx.translate(-cam.x, -cam.y);
 
-  // 1. Render Smooth Concentric Gas Disk
   let totalGasSolar = 0;
   ctx.globalCompositeOperation = 'lighter';
   const blobRadius = 5.5 * PX_PER_AU;
@@ -624,7 +626,6 @@ function render() {
   }
   ctx.globalCompositeOperation = 'source-over';
 
-  // 2. Draw Snow Line (12 AU) and Outer Disk (40 AU) Reference Rings
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1 / cam.zoom;
   ctx.setLineDash([4 / cam.zoom, 4 / cam.zoom]);
@@ -641,14 +642,12 @@ function render() {
   ctx.fillText('12 AU (Snow Line)', com.x + SNOW_LINE_AU * PX_PER_AU + 3 / cam.zoom, com.y);
   ctx.fillText('40 AU', com.x + 40 * PX_PER_AU + 3 / cam.zoom, com.y);
 
-  // 3. Draw Concentric Rocky Dust Rings
   ctx.fillStyle = 'rgba(167, 243, 208, 0.60)';
   const dSize = Math.max(1.0, 1.4 / Math.sqrt(cam.zoom));
   for (let i = 0; i < dust.length; i++) {
     ctx.fillRect(dust[i].x, dust[i].y, dSize, dSize);
   }
 
-  // 4. Draw Orbital Trails & Formed Bodies
   let starCount = 0, giantCount = 0, rockyCount = 0;
   for (let b of bodies) {
     const isStar = b.mass >= STAR_MASS_THRESHOLD;
@@ -698,7 +697,6 @@ function render() {
     }
   }
 
-  // 5. Pink Center of Mass Anchor
   ctx.beginPath();
   ctx.arc(com.x, com.y, 3.8 / cam.zoom, 0, Math.PI * 2);
   ctx.fillStyle = '#f472b6';
@@ -771,3 +769,4 @@ loop();
 </script>
 </body>
 </html>
+
